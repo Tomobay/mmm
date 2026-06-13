@@ -60,7 +60,30 @@
 - [x] `tests/test_optimize.py`（合成 InferenceData, 19 tests green, PyMC 非依存）
 - [x] `notebooks/03_budget.ipynb`
 
-## 7. 運用
+## 7. E2E 検証（合成データ） ✅
+
+- [x] `scripts/e2e_synthetic.py` — 階層合成データ生成 → `preprocess → eda → fit →
+      posterior-predictive → optimize` を一気通貫で実行しレポート出力
+  - 仕様: 週次104週 / 47地域 / 6チャネル / 幾何アドストック（ラグ4）/ Hill飽和 / 地域部分プーリング
+  - `--quick`・`--regions`・`--tune`・`--draws`・`--target-accept` で規模/サンプラを調整可
+- [x] `tests/test_e2e_synthetic.py` — 同パイプラインの統合スモーク（`pymc` マーカー, 6 tests green）
+- 検証結果:
+  - データ段: 平衡・NaN なしフレーム、CCF が channel→sales 強相関（0.5–0.64）でラグ繰越を検出、VIF 1.4–3.1
+  - 回復（事後平均）: チャネル重要度の順位回復 Spearman 0.66–0.83 / PPC r2≈0.72 / 予算は完全配分し限界 ROI 均等化
+  - **収束の限界（要対応の知見）**: 非心化済みでも `beta_sigma` 階層 funnel が深刻。
+    6地域 tune=2000/ta=0.95 でも発散 58%・R-hat≈2.3、47地域では ta=0.9 で 100%・ta=0.99 でも 62%。
+    点推定は有効だが信頼区間は信頼できない → §8 で再パラメータ化が必要
+  - **スケール前提**: モデルの係数事前分布は O(1) スケールの outcome を仮定。
+    仕様の baseline≈1000 はそのままだと振幅を係数で吸収できずアンダーフィット→サンプリング崩壊するため、
+    生成器側で outcome を O(1)–O(10) にリスケール（構造は保持）
+
+## 8. モデル頑健性（funnel 対策・未着手）
+
+- [ ] `beta_sigma` ハイパー事前分布の縮小、または部分中心化（partially-centered）βで funnel 緩和
+- [ ] 地域あたりデータが弱い場合のプーリング強化（弱識別な per-region β の退化対策）
+- [ ] 47地域規模で R-hat<1.1・発散≈0 を達成する設定の確立
+
+## 9. 運用
 
 - [ ] Docker イメージで学習〜最適化を再現実行できるエントリポイント
 - [ ] スケジューラ（cron / Actions schedule）で定期再学習
@@ -70,6 +93,9 @@
 
 ### 現状
 
-骨子（0）〜予算最適化（6）が完成・テスト green（101 tests: 非 PyMC 96 + PyMC スモーク 5 件は `pymc` マーカー、カバレッジ 80%）。次は **7. 運用**（エントリポイント / 定期再学習 / 成果物保存）。
+骨子（0）〜予算最適化（6）＋ E2E 検証（7）が完成・テスト green（107 tests: 非 PyMC 96 +
+PyMC マーカー 11 件＝モデルスモーク 5 + E2E 6、カバレッジ 80%）。E2E でパイプライン全段の疎通と
+小〜中規模での真値回復を確認した一方、**47地域規模の階層 funnel 発散**を発見（§8 で対応）。
+次は **8. モデル頑健性**（funnel 対策）→ **9. 運用**。
 
 依存は `numpy<2` / `matplotlib<3.10` をアンカーに整合スナップショット（pymc 5.15.1 / pytensor 2.22.1 / arviz 0.23.4 / pymc-marketing 0.10.0）で固定。
