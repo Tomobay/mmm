@@ -5,6 +5,10 @@ Responsibilities:
     - impute missing values (media -> 0, controls -> interpolate/ffill)
     - build the modeling frame: outcome, media channels, controls, region index
 
+Column roles are derived from :class:`WeeklyConfig`:
+    - ``sum_cols``  = media (spend / volume): summed weekly, zero-filled
+    - ``mean_cols`` = controls (price / index): averaged weekly, interpolated
+
 The functions return *new* frames (no in-place mutation) so the pipeline stays
 side-effect free and reproducible.
 """
@@ -29,6 +33,13 @@ class WeeklyConfig:
     mean_cols: tuple[str, ...] = ()  # prices / indices -> mean
 
 
+def _require_columns(df: pd.DataFrame, columns: list[str]) -> None:
+    """Fail fast if any required column is absent."""
+    missing = [c for c in columns if c not in df.columns]
+    if missing:
+        raise ValueError(f"missing required column(s): {missing}")
+
+
 def to_weekly(df: pd.DataFrame, config: WeeklyConfig) -> pd.DataFrame:
     """Resample a (region, date) frame to a regular weekly grid.
 
@@ -36,17 +47,61 @@ def to_weekly(df: pd.DataFrame, config: WeeklyConfig) -> pd.DataFrame:
     result is reindexed so every region shares the same continuous week range,
     inserting NaN for gaps (handled later by :func:`impute`).
     """
-    raise NotImplementedError("TODO: weekly resample + per-region reindex")
+    sum_cols = list(config.sum_cols)
+    mean_cols = list(config.mean_cols)
+    _require_columns(df, [config.date_col, config.region_col, *sum_cols, *mean_cols])
+
+    work = df.copy()
+    work[config.date_col] = pd.to_datetime(work[config.date_col])
+    work = work.set_index(config.date_col).sort_index()
+    grouped = work.groupby(config.region_col)
+
+    parts: list[pd.DataFrame] = []
+    if sum_cols:
+        parts.append(grouped[sum_cols].resample(config.rule).sum())
+    if mean_cols:
+        parts.append(grouped[mean_cols].resample(config.rule).mean())
+    weekly = pd.concat(parts, axis=1) if parts else pd.DataFrame()
+
+    # Reindex every region onto one shared, continuous weekly grid.
+    dates = weekly.index.get_level_values(config.date_col)
+    full_weeks = pd.date_range(dates.min(), dates.max(), freq=config.rule)
+    regions = weekly.index.get_level_values(config.region_col).unique()
+    full_index = pd.MultiIndex.from_product(
+        [regions, full_weeks], names=[config.region_col, config.date_col]
+    )
+    weekly = weekly.reindex(full_index)
+
+    return weekly.reset_index().sort_values(
+        [config.region_col, config.date_col], ignore_index=True
+    )
 
 
 def impute(df: pd.DataFrame, config: WeeklyConfig) -> pd.DataFrame:
     """Impute missing values.
 
     Strategy:
-        - media columns: missing => 0 (no spend that week)
-        - control columns: time interpolation within region, then ffill/bfill
+        - media columns (``sum_cols``): missing => 0 (no spend that week)
+        - control columns (``mean_cols``): linear time interpolation within
+          region, then edge fill (ffill/bfill) for leading/trailing gaps
     """
-    raise NotImplementedError("TODO: media zero-fill + control interpolation")
+    _require_columns(df, [config.region_col, *config.sum_cols, *config.mean_cols])
+
+    out = df.copy()
+    if config.date_col in out.columns:
+        out = out.sort_values([config.region_col, config.date_col], ignore_index=True)
+
+    for col in config.sum_cols:
+        out[col] = out[col].fillna(0.0)
+
+    for col in config.mean_cols:
+        out[col] = out.groupby(config.region_col)[col].transform(
+            lambda s: s.interpolate(method="linear", limit_direction="both")
+            .ffill()
+            .bfill()
+        )
+
+    return out
 
 
 def build_model_frame(
@@ -61,4 +116,16 @@ def build_model_frame(
     Adds an integer ``region_idx`` for the hierarchical model and validates
     that there are no remaining NaNs in modeled columns.
     """
-    raise NotImplementedError("TODO: assemble tidy frame + region_idx + validation")
+    modeled = [outcome, *media, *controls]
+    _require_columns(df, [config.date_col, config.region_col, *modeled])
+
+    out = df.copy()
+    # Deterministic integer code per region (sorted category order).
+    out["region_idx"] = out[config.region_col].astype("category").cat.codes.astype(int)
+
+    nan_cols = [c for c in modeled if out[c].isna().any()]
+    if nan_cols:
+        raise ValueError(f"NaN remains in modeled column(s): {nan_cols}; run impute() first")
+
+    cols = [config.date_col, config.region_col, "region_idx", *modeled]
+    return out[cols].reset_index(drop=True)

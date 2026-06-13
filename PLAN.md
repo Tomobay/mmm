@@ -16,15 +16,15 @@
 - [x] `saturation.py`: Hill / Logistic / Log / Power
 - [x] `tests/test_adstock.py` / `tests/test_saturation.py`（38 tests green）
 
-## 2. EDA & 前処理
+## 2. EDA & 前処理 ✅
 
-- [ ] `preprocess.to_weekly` — 週次集計（W-MON）・地域別 reindex
-- [ ] `preprocess.impute` — メディア 0 補完 / コントロール時間補間
-- [ ] `preprocess.build_model_frame` — tidy 整形・`region_idx`・NaN 検証
-- [ ] `eda.correlation_matrix` / `eda.vif` — 多重共線性スクリーニング
-- [ ] `eda.ccf_lags` — チャネル別 CCF でラグ目安
-- [ ] `tests/test_preprocess.py`（合成データ）
-- [ ] `notebooks/01_eda.ipynb`
+- [x] `preprocess.to_weekly` — 週次集計（W-MON）・地域別 reindex
+- [x] `preprocess.impute` — メディア 0 補完 / コントロール時間補間
+- [x] `preprocess.build_model_frame` — tidy 整形・`region_idx`・NaN 検証
+- [x] `eda.correlation_matrix` / `eda.vif` — 多重共線性スクリーニング
+- [x] `eda.ccf_lags` — チャネル別 CCF でラグ目安
+- [x] `tests/test_preprocess.py` / `tests/test_eda.py`（合成データ, 18 tests green）
+- [x] `notebooks/01_eda.ipynb`
 
 ## 3. 階層ベイズ実装
 
@@ -62,4 +62,4 @@
 
 ### 現状
 
-骨子（0）と変換層（1）が完成・テスト green。次は **2. EDA & 前処理** から着手。
+骨子（0）・変換層（1）・EDA & 前処理（2）が完成・テスト green（56 tests）。次は **3. 階層ベイズ実装** から着手。
