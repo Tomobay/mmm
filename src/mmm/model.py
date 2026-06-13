@@ -19,7 +19,7 @@ lightweight transform layer and its tests do not require the full PyMC stack.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -223,11 +223,77 @@ def fit(
     return idata
 
 
-def loo_compare(idatas: dict[str, object]) -> pd.DataFrame:
-    """Compare candidate fits by LOO-CV / WAIC (arviz.compare)."""
-    raise NotImplementedError("TODO: az.compare for lag-length / transform selection")
+_IC_KINDS = ("loo", "waic")
 
 
-def posterior_predictive_check(idata) -> dict:
-    """Summarize posterior predictive fit (e.g. coverage, R2, residual stats)."""
-    raise NotImplementedError("TODO: az.plot_ppc-style summary metrics")
+def loo_compare(idatas: dict[str, az.InferenceData], *, ic: str = "loo") -> pd.DataFrame:
+    """Compare candidate fits by LOO-CV / WAIC for lag / transform selection.
+
+    Thin wrapper over ``arviz.compare``; each fit must carry a
+    ``log_likelihood`` group (PyMC stores it when ``idata_kwargs`` requests it,
+    or via ``pm.compute_log_likelihood``). The returned frame is ranked best
+    first (``rank == 0``), with ``elpd_loo``/``elpd_waic`` and standard errors.
+    """
+    import arviz as az
+
+    if len(idatas) < 2:
+        raise ValueError("loo_compare needs at least two models to compare")
+    if ic not in _IC_KINDS:
+        raise ValueError(f"ic must be one of {_IC_KINDS}")
+
+    return az.compare(idatas, ic=cast(Literal["loo", "waic"], ic))
+
+
+def posterior_predictive_check(
+    idata,
+    *,
+    var_name: str | None = None,
+    hdi_prob: float = 0.94,
+) -> dict:
+    """Summarize posterior predictive fit against the observed outcome.
+
+    Requires ``posterior_predictive`` and ``observed_data`` groups. Returns
+    point-prediction error (``rmse``, ``mean_residual``), an R² computed on the
+    posterior-predictive mean, and the empirical ``coverage`` of the central
+    ``hdi_prob`` credible interval (well-calibrated ≈ ``hdi_prob``).
+    """
+    if not 0.0 < hdi_prob < 1.0:
+        raise ValueError("hdi_prob must be in (0, 1)")
+    if "posterior_predictive" not in idata.groups():
+        raise ValueError("idata has no posterior_predictive group")
+    if "observed_data" not in idata.groups():
+        raise ValueError("idata has no observed_data group")
+
+    pp_group = idata.posterior_predictive
+    obs_group = idata.observed_data
+    if var_name is None:
+        var_name = list(pp_group.data_vars)[0]
+    if var_name not in pp_group.data_vars or var_name not in obs_group.data_vars:
+        raise ValueError(f"variable {var_name!r} not in posterior_predictive/observed_data")
+
+    observed = np.asarray(obs_group[var_name].to_numpy(), dtype=float).ravel()
+    samples = pp_group[var_name].to_numpy()  # (chain, draw, *obs_dims)
+    n_chain, n_draw = samples.shape[0], samples.shape[1]
+    flat = samples.reshape(n_chain * n_draw, -1)  # (S, N)
+
+    pred_mean = flat.mean(axis=0)
+    residual = observed - pred_mean
+    rmse = float(np.sqrt(np.mean(residual**2)))
+
+    ss_res = float(np.sum(residual**2))
+    ss_tot = float(np.sum((observed - observed.mean()) ** 2))
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else float("nan")
+
+    tail = (1.0 - hdi_prob) / 2.0
+    lower = np.quantile(flat, tail, axis=0)
+    upper = np.quantile(flat, 1.0 - tail, axis=0)
+    coverage = float(np.mean((observed >= lower) & (observed <= upper)))
+
+    return {
+        "n_obs": int(observed.size),
+        "rmse": rmse,
+        "mean_residual": float(residual.mean()),
+        "coverage": coverage,
+        "hdi_prob": float(hdi_prob),
+        "r2": r2,
+    }

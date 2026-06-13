@@ -43,11 +43,12 @@
   - [x] `principal_components` — 標準化 + SVD（純 numpy）で主成分化
 - [x] `tests/test_eda.py`（13 tests 追加 green）
 
-## 5. 検証・選択
+## 5. 検証・選択 ✅
 
-- [ ] `model.loo_compare` — LOO-CV / WAIC（arviz.compare）
-- [ ] `model.posterior_predictive_check` — PPC 指標
-- [ ] ラグ長・変換形の選択を notebook 化（`notebooks/02_model.ipynb`）
+- [x] `model.loo_compare` — LOO-CV / WAIC（`arviz.compare`, rank 付き）
+- [x] `model.posterior_predictive_check` — rmse / mean_residual / coverage / r2 指標
+- [x] `tests/test_model_selection.py`（合成 InferenceData, 9 tests green, PyMC 非依存）
+- [x] ラグ長・変換形の選択を notebook 化（`notebooks/02_model.ipynb`）
 
 ## 6. 予算最適化
 
@@ -66,6 +67,6 @@
 
 ### 現状
 
-骨子（0）・変換層（1）・EDA & 前処理（2）・階層ベイズ実装（3）が完成・テスト green（60 tests, うち PyMC スモーク 4 件は `pymc` マーカー）。次は **4. 正則化と識別性** / **5. 検証・選択**。
+骨子（0）〜検証・選択（5）が完成・テスト green（81 tests, うち PyMC スモーク 4 件は `pymc` マーカー、カバレッジ 91%）。次は **6. 予算最適化**（`optimize.py` は雛形のみ）。
 
 依存は `numpy<2` / `matplotlib<3.10` をアンカーに整合スナップショット（pymc 5.15.1 / pytensor 2.22.1 / arviz 0.23.4 / pymc-marketing 0.10.0）で固定。
