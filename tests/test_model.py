@@ -54,7 +54,9 @@ class TestBuildModel:
     def test_has_expected_latent_variables(self):
         model = build_model(_toy_frame(), CONFIG)
         names = set(model.named_vars)
-        for expected in ("intercept", "beta", "adstock_alpha", "sat_lam", "sigma", "y"):
+        for expected in (
+            "intercept", "beta", "adstock_alpha", "sat_lam", "sigma", "y", "media_scale"
+        ):
             assert expected in names
 
     def test_beta_has_region_and_channel_dims(self):
@@ -86,3 +88,15 @@ class TestFit:
         assert beta.sizes["region"] == 2
         assert beta.sizes["channel"] == 2
         assert np.isfinite(beta.to_numpy()).all()
+
+    def test_persists_media_scale_for_budget_optimization(self):
+        # mmm.optimize relies on this constant_data to convert spend -> pressure.
+        idata = fit(
+            _toy_frame(), CONFIG,
+            draws=10, tune=10, chains=1, cores=1,
+            random_seed=0, progressbar=False, target_accept=0.9,
+        )
+        assert "constant_data" in idata.groups()
+        scale = idata.constant_data["media_scale"]
+        assert list(scale.coords["channel"].to_numpy()) == ["tv", "search"]
+        assert np.all(scale.to_numpy() > 0)

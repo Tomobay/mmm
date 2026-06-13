@@ -57,6 +57,7 @@ class _Panels:
     y: np.ndarray  # (W, R)
     media: np.ndarray  # (W, R, C) max-scaled per channel
     controls: np.ndarray  # (W, R, K) standardized per control (K may be 0)
+    media_scale: np.ndarray  # (C,) per-channel max used to scale spend -> pressure
     regions: list[str]
     weeks: list[str]
 
@@ -93,7 +94,8 @@ def _prepare_panels(df: pd.DataFrame, config: MMMConfig) -> _Panels:
     y = panel(config.outcome)
     media = np.stack([panel(c) for c in config.media], axis=-1)
     media_max = media.max(axis=(0, 1), keepdims=True)
-    media = media / np.where(media_max == 0.0, 1.0, media_max)
+    media_scale = np.where(media_max == 0.0, 1.0, media_max)
+    media = media / media_scale
 
     if config.controls:
         controls = np.stack([panel(c) for c in config.controls], axis=-1)
@@ -107,6 +109,7 @@ def _prepare_panels(df: pd.DataFrame, config: MMMConfig) -> _Panels:
         y=y,
         media=media,
         controls=controls,
+        media_scale=media_scale.reshape(-1),
         regions=[str(r) for r in regions],
         weeks=[str(w) for w in weeks],
     )
@@ -139,6 +142,10 @@ def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
     }
 
     with pm.Model(coords=coords) as model:
+        # Persist the spend->pressure scaling so the posterior is self-describing
+        # for budget optimization (mmm.optimize reads idata.constant_data).
+        pm.Data("media_scale", p.media_scale, dims="channel")
+
         # --- region intercept (non-centered) ---
         a_mu = pm.Normal("intercept_mu", mu=float(p.y.mean()), sigma=float(p.y.std()) + 1e-6)
         a_sigma = pm.HalfNormal("intercept_sigma", sigma=1.0)
