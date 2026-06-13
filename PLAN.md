@@ -34,10 +34,14 @@
 - [x] `model.fit` — NUTS サンプリング → `InferenceData`
 - [x] スモークテスト（小さな合成データでサンプリング完走, `tests/test_model.py`, `pymc` マーカー）
 
-## 4. 正則化と識別性
+## 4. 正則化と識別性 ✅
 
-- [ ] 階層的収縮の事前分布スケール調整ガイドライン
-- [ ] 強共線性時の変数削減 / グルーピング / 主成分の手順を `eda` に補助関数追加
+- [x] `eda.recommend_shrinkage` — VIF から `coef_shrinkage` 事前分布スケールを推奨
+- [x] 強共線性時の補助関数を `eda` に追加:
+  - [x] `drop_collinear` — VIF を逐次再計算し閾値超過の最悪列を貪欲除去
+  - [x] `group_collinear` — `|相関|` 連結成分でチャネルをグルーピング
+  - [x] `principal_components` — 標準化 + SVD（純 numpy）で主成分化
+- [x] `tests/test_eda.py`（13 tests 追加 green）
 
 ## 5. 検証・選択
 
