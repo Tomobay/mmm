@@ -19,10 +19,19 @@ lightweight transform layer and its tests do not require the full PyMC stack.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
+import numpy as np
 import pandas as pd
 
+if TYPE_CHECKING:  # avoid importing the heavy stack at module load
+    import arviz as az
+    import pymc as pm
+
 __all__ = ["MMMConfig", "build_model", "fit", "loo_compare", "posterior_predictive_check"]
+
+_ADSTOCK_KINDS = ("geometric", "weibull")
+_SATURATION_KINDS = ("hill", "logistic")
 
 
 @dataclass(frozen=True)
@@ -41,18 +50,177 @@ class MMMConfig:
     coef_shrinkage: float = 1.0
 
 
-def build_model(df: pd.DataFrame, config: MMMConfig):
+@dataclass(frozen=True)
+class _Panels:
+    """Balanced (week x region) arrays consumed by the PyMC model."""
+
+    y: np.ndarray  # (W, R)
+    media: np.ndarray  # (W, R, C) max-scaled per channel
+    controls: np.ndarray  # (W, R, K) standardized per control (K may be 0)
+    regions: list[str]
+    weeks: list[str]
+
+
+def _prepare_panels(df: pd.DataFrame, config: MMMConfig) -> _Panels:
+    """Pivot the tidy frame into balanced (week, region) arrays and scale them.
+
+    Media channels are max-scaled to [0, 1] (well-conditioned saturation input);
+    controls are standardized. Validates a balanced panel with no NaN.
+    """
+    modeled = [config.outcome, *config.media, *config.controls]
+    missing = [c for c in [config.date_col, config.region_col, *modeled] if c not in df.columns]
+    if missing:
+        raise ValueError(f"missing required column(s): {missing}")
+    if df[modeled].isna().any().any():
+        raise ValueError("modeled columns contain NaN; run preprocess.impute first")
+    if config.adstock_kind not in _ADSTOCK_KINDS:
+        raise ValueError(f"adstock_kind must be one of {_ADSTOCK_KINDS}")
+    if config.saturation_kind not in _SATURATION_KINDS:
+        raise ValueError(f"saturation_kind must be one of {_SATURATION_KINDS}")
+
+    work = df.copy()
+    work[config.date_col] = pd.to_datetime(work[config.date_col])
+    regions = sorted(work[config.region_col].unique())
+    weeks = sorted(work[config.date_col].unique())
+
+    def panel(col: str) -> np.ndarray:
+        wide = work.pivot(index=config.date_col, columns=config.region_col, values=col)
+        wide = wide.reindex(index=weeks, columns=regions)
+        if wide.isna().any().any():
+            raise ValueError("unbalanced panel: every region must share the same weeks")
+        return wide.to_numpy(dtype=float)
+
+    y = panel(config.outcome)
+    media = np.stack([panel(c) for c in config.media], axis=-1)
+    media_max = media.max(axis=(0, 1), keepdims=True)
+    media = media / np.where(media_max == 0.0, 1.0, media_max)
+
+    if config.controls:
+        controls = np.stack([panel(c) for c in config.controls], axis=-1)
+        mean = controls.mean(axis=(0, 1), keepdims=True)
+        std = controls.std(axis=(0, 1), keepdims=True)
+        controls = (controls - mean) / np.where(std == 0.0, 1.0, std)
+    else:
+        controls = np.empty((y.shape[0], y.shape[1], 0))
+
+    return _Panels(
+        y=y,
+        media=media,
+        controls=controls,
+        regions=[str(r) for r in regions],
+        weeks=[str(w) for w in weeks],
+    )
+
+
+def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
     """Construct (but do not sample) the PyMC model.
 
-    Returns a ``pymc.Model``. Regional partial pooling is implemented with a
-    non-centered hierarchy on the per-channel coefficients.
+    Regional partial pooling uses a *non-centered* hierarchy: channel
+    coefficients are log-normal (``beta = exp(beta_mu + beta_sigma * z)``) so
+    they stay positive and sparse regions borrow strength from the pool. The
+    ``coef_shrinkage`` hyper-prior scale provides the hierarchical L2 shrinkage.
     """
-    raise NotImplementedError("TODO: PyMC hierarchical model w/ adstock+saturation")
+    import pymc as pm
+    import pytensor.tensor as pt
+    from pymc_marketing.mmm.transformers import (
+        geometric_adstock,
+        hill_function,
+        logistic_saturation,
+        weibull_adstock,
+    )
+
+    p = _prepare_panels(df, config)
+    l_max = config.adstock_max_lag
+    coords = {
+        "region": p.regions,
+        "week": p.weeks,
+        "channel": list(config.media),
+        "control": list(config.controls),
+    }
+
+    with pm.Model(coords=coords) as model:
+        # --- region intercept (non-centered) ---
+        a_mu = pm.Normal("intercept_mu", mu=float(p.y.mean()), sigma=float(p.y.std()) + 1e-6)
+        a_sigma = pm.HalfNormal("intercept_sigma", sigma=1.0)
+        a_z = pm.Normal("intercept_z", 0.0, 1.0, dims="region")
+        intercept = pm.Deterministic("intercept", a_mu + a_sigma * a_z, dims="region")
+
+        # --- hierarchical log-normal media coefficients (non-centered, positive) ---
+        b_mu = pm.Normal("beta_mu", mu=0.0, sigma=config.coef_shrinkage, dims="channel")
+        b_sigma = pm.HalfNormal("beta_sigma", sigma=0.5, dims="channel")
+        b_z = pm.Normal("beta_z", 0.0, 1.0, dims=("region", "channel"))
+        beta = pm.Deterministic(
+            "beta", pt.exp(b_mu[None, :] + b_sigma[None, :] * b_z), dims=("region", "channel")
+        )
+
+        # --- adstock + saturation hyper-parameters (per channel) ---
+        if config.adstock_kind == "geometric":
+            alpha = pm.Beta("adstock_alpha", 2.0, 2.0, dims="channel")
+        else:
+            ad_lam = pm.HalfNormal("adstock_lam", 2.0, dims="channel")
+            ad_k = pm.HalfNormal("adstock_k", 2.0, dims="channel")
+        if config.saturation_kind == "logistic":
+            sat_lam = pm.HalfNormal("sat_lam", 2.0, dims="channel")
+        else:
+            hill_slope = pm.HalfNormal("hill_slope", 2.0, dims="channel")
+            hill_kappa = pm.HalfNormal("hill_kappa", 1.0, dims="channel")
+
+        # --- per-channel carryover -> saturation -> regional response ---
+        contributions = []
+        for c in range(len(config.media)):
+            x_c = p.media[:, :, c]  # (W, R)
+            if config.adstock_kind == "geometric":
+                carry = geometric_adstock(x_c, alpha=alpha[c], l_max=l_max, normalize=True, axis=0)
+            else:
+                carry = weibull_adstock(
+                    x_c, lam=ad_lam[c], k=ad_k[c], l_max=l_max, axis=0, normalize=True
+                )
+            if config.saturation_kind == "logistic":
+                response = logistic_saturation(carry, lam=sat_lam[c])
+            else:
+                response = hill_function(carry, slope=hill_slope[c], kappa=hill_kappa[c])
+            contributions.append(beta[:, c][None, :] * response)
+        media_effect = pt.sum(pt.stack(contributions, axis=0), axis=0)  # (W, R)
+
+        mu = intercept[None, :] + media_effect
+        if config.controls:
+            gamma = pm.Normal("gamma", 0.0, 1.0, dims="control")
+            mu = mu + pt.sum(p.controls * gamma[None, None, :], axis=-1)
+        mu = pm.Deterministic("mu", mu, dims=("week", "region"))
+
+        sigma = pm.HalfNormal("sigma", sigma=float(p.y.std()) + 1e-6)
+        pm.Normal("y", mu=mu, sigma=sigma, observed=p.y, dims=("week", "region"))
+
+    return model
 
 
-def fit(df: pd.DataFrame, config: MMMConfig, **sample_kwargs):
-    """Build and sample the model; returns an ``arviz.InferenceData``."""
-    raise NotImplementedError("TODO: pm.sample with sensible NUTS defaults")
+def fit(
+    df: pd.DataFrame,
+    config: MMMConfig,
+    *,
+    draws: int = 1000,
+    tune: int = 1000,
+    chains: int = 4,
+    target_accept: float = 0.9,
+    random_seed: int | None = None,
+    progressbar: bool = True,
+    **sample_kwargs: object,
+) -> az.InferenceData:
+    """Build and sample the model with NUTS; returns an ``arviz.InferenceData``."""
+    import pymc as pm
+
+    model = build_model(df, config)
+    with model:
+        idata = pm.sample(
+            draws=draws,
+            tune=tune,
+            chains=chains,
+            target_accept=target_accept,
+            random_seed=random_seed,
+            progressbar=progressbar,
+            **sample_kwargs,
+        )
+    return idata
 
 
 def loo_compare(idatas: dict[str, object]) -> pd.DataFrame:

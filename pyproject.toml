@@ -9,15 +9,18 @@ description = "Hierarchical Bayesian Marketing Mix Modeling framework"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
+# Anchors numpy<2 and matplotlib<3.10 pin a coherent PyMC-ecosystem snapshot.
+# The stack is ABI/API sensitive (numpy<2, matplotlib.style.core, pytensor<3),
+# so unbounded specs resolve to mutually incompatible bleeding-edge releases.
 dependencies = [
-    "numpy>=1.26",
+    "numpy>=1.26,<2",
     "pandas>=2.1",
     "scipy>=1.11",
-    "statsmodels>=0.14",     # VIF, CCF
-    "matplotlib>=3.8",
-    "pymc>=5.10",
-    "pymc-marketing>=0.7",   # adstock/saturation/budget-optimization for MMM
-    "arviz>=0.17",           # LOO-CV / WAIC / posterior predictive checks
+    "statsmodels>=0.14",           # VIF, CCF
+    "matplotlib>=3.8,<3.10",
+    "pymc>=5.15,<5.20",
+    "pymc-marketing>=0.7,<0.11",   # adstock/saturation/budget-optimization for MMM
+    "arviz>=0.18",                 # LOO-CV / WAIC / posterior predictive checks
 ]
 
 [project.optional-dependencies]
@@ -40,6 +43,9 @@ packages = ["src/mmm"]
 testpaths = ["tests"]
 addopts = "-q --cov=mmm --cov-report=term-missing"
 pythonpath = ["src"]
+markers = [
+    "pymc: tests requiring the full PyMC stack (model build / sampling, slow)",
+]
 
 [tool.ruff]
 line-length = 100

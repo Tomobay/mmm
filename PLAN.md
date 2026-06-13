@@ -26,13 +26,13 @@
 - [x] `tests/test_preprocess.py` / `tests/test_eda.py`（合成データ, 18 tests green）
 - [x] `notebooks/01_eda.ipynb`
 
-## 3. 階層ベイズ実装
+## 3. 階層ベイズ実装 ✅
 
-- [ ] `model.build_model` — PyMC モデル（地域部分プーリング, non-centered）
-  - [ ] チャネル別 Adstock（ラグ最大4週）+ Saturation
-  - [ ] 階層的 L2 収縮事前分布（`coef_shrinkage`）
-- [ ] `model.fit` — NUTS サンプリング → `InferenceData`
-- [ ] スモークテスト（小さな合成データでサンプリング完走）
+- [x] `model.build_model` — PyMC モデル（地域部分プーリング, non-centered）
+  - [x] チャネル別 Adstock（ラグ最大4週, geometric/weibull）+ Saturation（logistic/hill）
+  - [x] 階層的 L2 収縮事前分布（`coef_shrinkage`）— log-normal 非心化で β>0
+- [x] `model.fit` — NUTS サンプリング → `InferenceData`
+- [x] スモークテスト（小さな合成データでサンプリング完走, `tests/test_model.py`, `pymc` マーカー）
 
 ## 4. 正則化と識別性
 
@@ -62,4 +62,6 @@
 
 ### 現状
 
-骨子（0）・変換層（1）・EDA & 前処理（2）が完成・テスト green（56 tests）。次は **3. 階層ベイズ実装** から着手。
+骨子（0）・変換層（1）・EDA & 前処理（2）・階層ベイズ実装（3）が完成・テスト green（60 tests, うち PyMC スモーク 4 件は `pymc` マーカー）。次は **4. 正則化と識別性** / **5. 検証・選択**。
+
+依存は `numpy<2` / `matplotlib<3.10` をアンカーに整合スナップショット（pymc 5.15.1 / pytensor 2.22.1 / arviz 0.23.4 / pymc-marketing 0.10.0）で固定。
