@@ -59,3 +59,4 @@ bandit -r src -ll
 - `main` 直コミット禁止。`feature/<name>` / `fix/<name>` で作業
 - 1 コミット = 1 つの意味ある変更。Conventional Commits 形式
 - PR 前に CI（ruff / mypy / bandit / pytest）green を確認
+- コミットは自主的に実行してよい
