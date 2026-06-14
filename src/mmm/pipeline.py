@@ -54,12 +54,23 @@ def is_converged(
     """Whether the posterior clears the convergence bar (R-hat + divergence rate)."""
     return bool(max_rhat < rhat_max and divergence_rate < max_divergence_rate)
 
+
 # Hyper-parameters whose convergence we summarize (the big deterministics — mu,
 # intercept, beta — are skipped so the diagnostic stays cheap at many regions).
 _DIAGNOSTIC_VARS = (
-    "intercept_mu", "intercept_sigma", "beta_mu", "beta_sigma",
-    "adstock_alpha", "adstock_lam", "adstock_k",
-    "sat_lam", "hill_slope", "hill_kappa", "gamma", "sigma",
+    "intercept_mu",
+    "intercept_sigma",
+    "beta_mu",
+    "beta_sigma",
+    "adstock_alpha",
+    "adstock_lam",
+    "adstock_k",
+    "sat_lam",
+    "hill_slope",
+    "hill_kappa",
+    "gamma",
+    "sigma",
+    "nu",
 )
 
 
@@ -123,6 +134,9 @@ def report_to_markdown(report: dict) -> str:
     conv = report["convergence"]
     ppc = report["posterior_predictive"]
     data = report["data"]
+    cfg = report.get("config", {})
+    likelihood = cfg.get("likelihood", "normal")
+    residual = f"{likelihood}" + (", per-region σ" if cfg.get("sigma_by_region") else ", shared σ")
     verdict = "✅ converged" if conv["converged"] else "⚠️ check diagnostics"
     lines = [
         "# MMM Pipeline Report",
@@ -131,11 +145,11 @@ def report_to_markdown(report: dict) -> str:
         "## Data",
         f"- observations: {data['n_obs']:,}",
         f"- regions: {data['n_regions']}  channels: {data['n_channels']}",
+        f"- likelihood: {residual}",
         "",
         "## Convergence",
         f"- verdict: {verdict}",
-        f"- divergences: {conv['divergences']}/{conv['n_samples']} "
-        f"({conv['divergence_rate']:.1%})",
+        f"- divergences: {conv['divergences']}/{conv['n_samples']} ({conv['divergence_rate']:.1%})",
         f"- max R-hat: {conv['max_rhat']:.3f}   min ESS(bulk): {conv['min_ess_bulk']:.0f}",
         "",
         "## Posterior Predictive Fit",
@@ -145,12 +159,17 @@ def report_to_markdown(report: dict) -> str:
     prior = report.get("prior_predictive_check")
     if prior:
         ok = "✅" if prior.get("covers_data") else "⚠️ priors miss data"
-        lines += ["", "## Prior Predictive Check",
-                  f"- coverage: {prior.get('coverage', float('nan')):.1%}  {ok}"]
+        lines += [
+            "",
+            "## Prior Predictive Check",
+            f"- coverage: {prior.get('coverage', float('nan')):.1%}  {ok}",
+        ]
     alloc = report.get("budget_allocation")
     if alloc:
         lines += [
-            "", "## Budget Allocation", "",
+            "",
+            "## Budget Allocation",
+            "",
             "| channel | spend | contribution | marginal ROI |",
             "|---|---:|---:|---:|",
         ]
@@ -220,8 +239,15 @@ def run_pipeline(
     )
 
     idata = fit(
-        frame, config, draws=draws, tune=tune, chains=chains, cores=chains,
-        target_accept=target_accept, random_seed=random_seed, progressbar=progressbar,
+        frame,
+        config,
+        draws=draws,
+        tune=tune,
+        chains=chains,
+        cores=chains,
+        target_accept=target_accept,
+        random_seed=random_seed,
+        progressbar=progressbar,
     )
 
     # InferenceData groups are dynamic attributes the arviz stubs don't expose.

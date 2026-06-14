@@ -47,6 +47,7 @@ __all__ = [
 _ADSTOCK_KINDS = ("geometric", "weibull")
 _SATURATION_KINDS = ("hill", "logistic")
 _POOLING_KINDS = ("partial", "complete")
+_LIKELIHOODS = ("normal", "student_t")
 
 # E[HalfNormal(sigma)] = sigma * sqrt(2/pi). Reference (prior-mean) transform
 # hyper-parameters used to translate a target sales-contribution share into a
@@ -92,6 +93,15 @@ class MMMConfig:
     # shrinks funnel depth; the default is deliberately tighter than the original
     # 0.5 so the 47-region hierarchy is better conditioned.
     beta_sigma_scale: float = 0.25
+    # PLAN §1 (likelihood / residual structure):
+    #   likelihood="normal"    -> Normal observation model (default; back-compat).
+    #   likelihood="student_t" -> heavy-tailed StudentT, robust to the outliers
+    #                             typical of weekly MMM; nu has a weakly-informative
+    #                             prior constrained to nu > 2 (finite variance).
+    likelihood: str = "normal"  # "normal" | "student_t"
+    # When True, the observation scale is estimated per region (independent
+    # HalfNormal) so heteroskedastic regions do not distort the shared coefficients.
+    sigma_by_region: bool = False
     # Optional informative prior on each channel's *sales-contribution share*:
     # maps channel name -> expected fraction of the outcome contributed by that
     # channel (each in (0, 1); the specified shares must sum to < 1, since the
@@ -136,6 +146,8 @@ def _prepare_panels(df: pd.DataFrame, config: MMMConfig) -> _Panels:
         raise ValueError(f"saturation_kind must be one of {_SATURATION_KINDS}")
     if config.pooling not in _POOLING_KINDS:
         raise ValueError(f"pooling must be one of {_POOLING_KINDS}")
+    if config.likelihood not in _LIKELIHOODS:
+        raise ValueError(f"likelihood must be one of {_LIKELIHOODS}")
     if config.beta_sigma_scale <= 0.0:
         raise ValueError("beta_sigma_scale must be > 0")
 
@@ -369,8 +381,24 @@ def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
             mu = mu + pt.sum(p.controls * gamma[None, None, :], axis=-1)
         mu = pm.Deterministic("mu", mu, dims=("week", "region"))
 
-        sigma = pm.HalfNormal("sigma", sigma=float(p.y.std()) + 1e-6)
-        pm.Normal("y", mu=mu, sigma=sigma, observed=p.y, dims=("week", "region"))
+        # --- observation model (PLAN §1) ---
+        # Optional per-region scale absorbs heteroskedasticity; a StudentT
+        # likelihood adds outlier robustness. ``sigma`` shaped (region,) broadcasts
+        # cleanly against the (week, region) mu/observed arrays.
+        sigma_scale = float(p.y.std()) + 1e-6
+        if config.sigma_by_region:
+            sigma = pm.HalfNormal("sigma", sigma=sigma_scale, dims="region")
+        else:
+            sigma = pm.HalfNormal("sigma", sigma=sigma_scale)
+
+        if config.likelihood == "student_t":
+            # nu > 2 guarantees finite variance; Exponential(mean 10) + 2 is a
+            # standard weakly-informative prior that allows heavy tails without
+            # collapsing onto the Cauchy (nu->1) regime.
+            nu = pm.Deterministic("nu", 2.0 + pm.Exponential("nu_minus_two", lam=1.0 / 10.0))
+            pm.StudentT("y", nu=nu, mu=mu, sigma=sigma, observed=p.y, dims=("week", "region"))
+        else:
+            pm.Normal("y", mu=mu, sigma=sigma, observed=p.y, dims=("week", "region"))
 
     return model
 

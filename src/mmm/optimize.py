@@ -28,12 +28,13 @@ Entry points:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from .forward import steady_state_media_response
+from .forward import SaturationKind, steady_state_media_response
 
 __all__ = ["BudgetConstraint", "response_curve", "marginal_roi", "optimize_budget"]
 
@@ -62,7 +63,7 @@ class _ChannelResponse:
         response = steady_state_media_response(
             spend[:, None],
             media_scale=self.scale,
-            saturation_kind=self.kind,
+            saturation_kind=cast(SaturationKind, self.kind),
             sat_lam=self.params.get("lam"),
             hill_slope=self.params.get("slope"),
             hill_kappa=self.params.get("kappa"),
@@ -224,9 +225,7 @@ def marginal_roi(
     }
 
 
-def _bounds(
-    channels: list[str], constraint: BudgetConstraint
-) -> list[tuple[float, float]]:
+def _bounds(channels: list[str], constraint: BudgetConstraint) -> list[tuple[float, float]]:
     lower = constraint.lower or {}
     upper = constraint.upper or {}
     bounds: list[tuple[float, float]] = []
@@ -284,9 +283,7 @@ def optimize_budget(
         return float(resp.contribution(np.array([spend], dtype=float)).mean())
 
     def neg_objective(s: NDArray[np.float64]) -> float:
-        return -sum(
-            expected_contrib(r, float(si)) for r, si in zip(responses, s, strict=True)
-        )
+        return -sum(expected_contrib(r, float(si)) for r, si in zip(responses, s, strict=True))
 
     # Feasible warm start: distribute the slack above the lower bounds.
     lowers = np.array([b[0] for b in bounds], dtype=float)
@@ -312,9 +309,7 @@ def optimize_budget(
 
     rows = []
     for resp, s in zip(responses, spend, strict=True):
-        mroi = marginal_roi(
-            idata, resp.channel, float(s), region=region, media_scale=media_scale
-        )
+        mroi = marginal_roi(idata, resp.channel, float(s), region=region, media_scale=media_scale)
         rows.append(
             {
                 "channel": resp.channel,

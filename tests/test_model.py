@@ -33,8 +33,14 @@ def _toy_frame(seed: int = 0) -> pd.DataFrame:
         sales = 5.0 + signal + rng.normal(0.0, 0.2, size=30)
         frames.append(
             pd.DataFrame(
-                {"date": weeks, "region": region, "tv": tv, "search": search,
-                 "price": price, "sales": sales}
+                {
+                    "date": weeks,
+                    "region": region,
+                    "tv": tv,
+                    "search": search,
+                    "price": price,
+                    "sales": sales,
+                }
             )
         )
     raw = pd.concat(frames, ignore_index=True)
@@ -55,7 +61,13 @@ class TestBuildModel:
         model = build_model(_toy_frame(), CONFIG)
         names = set(model.named_vars)
         for expected in (
-            "intercept", "beta", "adstock_alpha", "sat_lam", "sigma", "y", "media_scale"
+            "intercept",
+            "beta",
+            "adstock_alpha",
+            "sat_lam",
+            "sigma",
+            "y",
+            "media_scale",
         ):
             assert expected in names
 
@@ -65,8 +77,11 @@ class TestBuildModel:
 
     def test_hill_and_weibull_kinds_build(self):
         cfg = MMMConfig(
-            outcome="sales", media=["tv", "search"], controls=["price"],
-            adstock_kind="weibull", saturation_kind="hill",
+            outcome="sales",
+            media=["tv", "search"],
+            controls=["price"],
+            adstock_kind="weibull",
+            saturation_kind="hill",
         )
         model = build_model(_toy_frame(), cfg)
         names = set(model.named_vars)
@@ -95,8 +110,11 @@ class TestFunnelMitigation:
         # Complete pooling removes the per-region z (and its sigma), eliminating
         # the funnel entirely — the robust fallback for weak per-region data.
         cfg = MMMConfig(
-            outcome="sales", media=["tv", "search"], controls=["price"],
-            saturation_kind="logistic", pooling="complete",
+            outcome="sales",
+            media=["tv", "search"],
+            controls=["price"],
+            saturation_kind="logistic",
+            pooling="complete",
         )
         model = build_model(_toy_frame(), cfg)
         names = set(model.named_vars)
@@ -118,13 +136,22 @@ class TestFunnelMitigation:
         # regression to the Hill-level (~60%) divergence rate. Uses adequate
         # warmup so the assertion reflects geometry, not a short-tune artifact.
         cfg = MMMConfig(
-            outcome="sales", media=["tv", "search"], controls=["price"],
-            saturation_kind="logistic", pooling="partial",
+            outcome="sales",
+            media=["tv", "search"],
+            controls=["price"],
+            saturation_kind="logistic",
+            pooling="partial",
         )
         idata = fit(
-            _toy_frame(), cfg,
-            draws=300, tune=600, chains=2, cores=2,
-            random_seed=0, progressbar=False, target_accept=0.9,
+            _toy_frame(),
+            cfg,
+            draws=300,
+            tune=600,
+            chains=2,
+            cores=2,
+            random_seed=0,
+            progressbar=False,
+            target_accept=0.9,
         )
         n = int(idata.sample_stats["diverging"].size)
         n_div = int(idata.sample_stats["diverging"].to_numpy().sum())
@@ -132,17 +159,87 @@ class TestFunnelMitigation:
 
     def test_complete_pooling_beta_is_region_invariant(self):
         cfg = MMMConfig(
-            outcome="sales", media=["tv", "search"], controls=["price"],
-            saturation_kind="logistic", pooling="complete",
+            outcome="sales",
+            media=["tv", "search"],
+            controls=["price"],
+            saturation_kind="logistic",
+            pooling="complete",
         )
         idata = fit(
-            _toy_frame(), cfg,
-            draws=10, tune=10, chains=1, cores=1,
-            random_seed=0, progressbar=False, target_accept=0.9,
+            _toy_frame(),
+            cfg,
+            draws=10,
+            tune=10,
+            chains=1,
+            cores=1,
+            random_seed=0,
+            progressbar=False,
+            target_accept=0.9,
         )
         beta = idata.posterior["beta"].to_numpy()  # (chain, draw, region, channel)
         # every region shares the same coefficient within each draw
         assert np.allclose(beta[:, :, 0, :], beta[:, :, 1, :])
+
+
+class TestLikelihood:
+    """PLAN §1: configurable observation model (StudentT / per-region sigma)."""
+
+    def test_normal_default_has_no_nu(self):
+        model = build_model(_toy_frame(), CONFIG)
+        assert "nu" not in set(model.named_vars)
+        assert model.named_vars_to_dims.get("sigma", ()) == ()
+
+    def test_student_t_adds_nu_and_keeps_likelihood(self):
+        cfg = MMMConfig(
+            outcome="sales",
+            media=["tv", "search"],
+            controls=["price"],
+            saturation_kind="logistic",
+            likelihood="student_t",
+        )
+        model = build_model(_toy_frame(), cfg)
+        names = set(model.named_vars)
+        assert {"nu", "nu_minus_two", "y"} <= names
+
+    def test_sigma_by_region_has_region_dim(self):
+        cfg = MMMConfig(
+            outcome="sales",
+            media=["tv", "search"],
+            controls=["price"],
+            saturation_kind="logistic",
+            sigma_by_region=True,
+        )
+        model = build_model(_toy_frame(), cfg)
+        assert model.named_vars_to_dims["sigma"] == ("region",)
+
+    def test_invalid_likelihood_raises(self):
+        cfg = MMMConfig(outcome="sales", media=["tv", "search"], likelihood="cauchy")
+        with pytest.raises(ValueError, match="likelihood"):
+            build_model(_toy_frame(), cfg)
+
+    def test_student_t_sampling_completes(self):
+        cfg = MMMConfig(
+            outcome="sales",
+            media=["tv", "search"],
+            controls=["price"],
+            saturation_kind="logistic",
+            likelihood="student_t",
+            sigma_by_region=True,
+        )
+        idata = fit(
+            _toy_frame(),
+            cfg,
+            draws=20,
+            tune=20,
+            chains=1,
+            cores=1,
+            random_seed=0,
+            progressbar=False,
+            target_accept=0.9,
+        )
+        assert "nu" in idata.posterior.data_vars
+        assert idata.posterior["sigma"].sizes["region"] == 2
+        assert np.isfinite(idata.posterior["nu"].to_numpy()).all()
 
 
 class TestContributionPrior:
@@ -150,15 +247,19 @@ class TestContributionPrior:
 
     def test_build_with_contribution_prior_succeeds(self):
         cfg = MMMConfig(
-            outcome="sales", media=["tv", "search"], controls=["price"],
-            saturation_kind="logistic", media_contribution_prior={"tv": 0.3, "search": 0.1},
+            outcome="sales",
+            media=["tv", "search"],
+            controls=["price"],
+            saturation_kind="logistic",
+            media_contribution_prior={"tv": 0.3, "search": 0.1},
         )
         model = build_model(_toy_frame(), cfg)
         assert "beta_mu" in set(model.named_vars)
 
     def test_invalid_contribution_prior_raises_on_build(self):
         cfg = MMMConfig(
-            outcome="sales", media=["tv", "search"],
+            outcome="sales",
+            media=["tv", "search"],
             media_contribution_prior={"radio": 0.2},  # unknown channel
         )
         with pytest.raises(ValueError, match="unknown channel"):
@@ -187,9 +288,15 @@ class TestFit:
         import arviz as az
 
         idata = fit(
-            _toy_frame(), CONFIG,
-            draws=20, tune=20, chains=1, cores=1,
-            random_seed=0, progressbar=False, target_accept=0.9,
+            _toy_frame(),
+            CONFIG,
+            draws=20,
+            tune=20,
+            chains=1,
+            cores=1,
+            random_seed=0,
+            progressbar=False,
+            target_accept=0.9,
         )
         assert isinstance(idata, az.InferenceData)
         assert "posterior" in idata.groups()
@@ -201,9 +308,15 @@ class TestFit:
     def test_persists_media_scale_for_budget_optimization(self):
         # mmm.optimize relies on this constant_data to convert spend -> pressure.
         idata = fit(
-            _toy_frame(), CONFIG,
-            draws=10, tune=10, chains=1, cores=1,
-            random_seed=0, progressbar=False, target_accept=0.9,
+            _toy_frame(),
+            CONFIG,
+            draws=10,
+            tune=10,
+            chains=1,
+            cores=1,
+            random_seed=0,
+            progressbar=False,
+            target_accept=0.9,
         )
         assert "constant_data" in idata.groups()
         scale = idata.constant_data["media_scale"]

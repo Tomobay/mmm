@@ -19,16 +19,26 @@ posterior is self-describing and new spend plans are scored consistently.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from .forward import transform_media
+from .forward import AdstockKind, SaturationKind, transform_media
 from .model import MMMConfig
 
 __all__ = ["predict_outcome"]
+
+
+def _channels(da: Any, channels: list[str]) -> NDArray[np.float64]:
+    """Posterior/constant value selected and ordered to ``channels`` as float64."""
+    return np.asarray(da.sel(channel=channels).to_numpy(), dtype=np.float64)
+
+
+def _opt_channels(da: Any | None, channels: list[str]) -> NDArray[np.float64] | None:
+    """``_channels`` but passthrough ``None`` (parameter absent for this kind)."""
+    return None if da is None else _channels(da, channels)
 
 
 def _posterior_mean(idata: Any, name: str) -> Any:
@@ -46,9 +56,7 @@ def _constant(idata: Any, name: str) -> Any:
     return idata.constant_data[name]
 
 
-def predict_outcome(
-    idata: Any, frame: pd.DataFrame, config: MMMConfig
-) -> NDArray[np.float64]:
+def predict_outcome(idata: Any, frame: pd.DataFrame, config: MMMConfig) -> NDArray[np.float64]:
     """Predict the outcome for every row of ``frame`` at posterior-mean parameters.
 
     Returns a 1-D array aligned to ``frame``'s row order. ``frame`` must contain
@@ -105,40 +113,16 @@ def predict_outcome(
         mu = np.full(len(sub), float(intercept.sel(region=r)), dtype=np.float64)
         transformed = transform_media(
             sub[config.media].to_numpy(dtype=np.float64),
-            media_scale=np.asarray(media_scale.sel(channel=config.media).to_numpy(), dtype=np.float64),
-            adstock_kind=config.adstock_kind,
-            saturation_kind=config.saturation_kind,
+            media_scale=_channels(media_scale, config.media),
+            adstock_kind=cast(AdstockKind, config.adstock_kind),
+            saturation_kind=cast(SaturationKind, config.saturation_kind),
             l_max=l_max,
-            adstock_alpha=(
-                None
-                if alpha is None
-                else np.asarray(alpha.sel(channel=config.media).to_numpy(), dtype=np.float64)
-            ),
-            adstock_shape=(
-                None
-                if adstock_shape is None
-                else np.asarray(adstock_shape.sel(channel=config.media).to_numpy(), dtype=np.float64)
-            ),
-            adstock_scale=(
-                None
-                if adstock_scale is None
-                else np.asarray(adstock_scale.sel(channel=config.media).to_numpy(), dtype=np.float64)
-            ),
-            sat_lam=(
-                None
-                if sat_lam is None
-                else np.asarray(sat_lam.sel(channel=config.media).to_numpy(), dtype=np.float64)
-            ),
-            hill_slope=(
-                None
-                if hill_slope is None
-                else np.asarray(hill_slope.sel(channel=config.media).to_numpy(), dtype=np.float64)
-            ),
-            hill_kappa=(
-                None
-                if hill_kappa is None
-                else np.asarray(hill_kappa.sel(channel=config.media).to_numpy(), dtype=np.float64)
-            ),
+            adstock_alpha=_opt_channels(alpha, config.media),
+            adstock_shape=_opt_channels(adstock_shape, config.media),
+            adstock_scale=_opt_channels(adstock_scale, config.media),
+            sat_lam=_opt_channels(sat_lam, config.media),
+            hill_slope=_opt_channels(hill_slope, config.media),
+            hill_kappa=_opt_channels(hill_kappa, config.media),
         )
         mu = mu + transformed @ np.asarray(
             beta.sel(region=r, channel=config.media).to_numpy(), dtype=np.float64
@@ -146,7 +130,7 @@ def predict_outcome(
 
         for control in controls:
             std = float(control_std.sel(control=control))
-            z = (sub[control].to_numpy(dtype=np.float64) - float(control_mean.sel(control=control)))
+            z = sub[control].to_numpy(dtype=np.float64) - float(control_mean.sel(control=control))
             z = z / (std if std != 0.0 else 1.0)
             mu = mu + float(gamma.sel(control=control)) * z
 
