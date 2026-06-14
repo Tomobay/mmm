@@ -14,4 +14,6 @@ RUN pip install --no-cache-dir -e .
 
 COPY . .
 
-CMD ["python", "-c", "import mmm; print('mmm', mmm.__version__)"]
+# Reproducible default run: synthetic data -> train -> optimize -> artifacts.
+# Override at run time, e.g. `docker run img python scripts/run_demo.py --outdir /out`.
+CMD ["python", "scripts/run_demo.py", "--quick", "--outdir", "/app/artifacts"]
