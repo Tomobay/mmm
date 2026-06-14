@@ -1,140 +1,455 @@
-# 実装計画（優先順）
+# モデル改善計画
 
-階層ベイズ MMM フレームワーク。PyMC / pymc-marketing を軸とする。
+この文書は、現行の MMM 実装に対する改善計画を
+「すぐ直すべき(フェーズ1)」と「中長期で設計を変える(フェーズ2)」に分けて整理したもの。
+対象は主に [`src/mmm/model.py`](/home/tcatb/work/mmm/src/mmm/model.py) を中心とする
+推論・予測・最適化レイヤである。
 
-## 0. プロジェクト骨子 ✅
+前提:
 
-- [x] ディレクトリ構成: `src/mmm`, `tests/`, `notebooks/`, `data/`, `.github/workflows/`
-- [x] `pyproject.toml`（依存・ruff・mypy・pytest・coverage）
-- [x] CI（ruff / mypy / bandit / pytest, Python 3.11–3.12）
-- [x] Dockerfile
-- [x] README.md / CLAUDE.md
+- 現行モデルは地域別部分プーリング、チャネル別 adstock / saturation、
+  Gaussian 尤度、定常前提の予算最適化を備えている
+- 収束性は `logistic` 飽和でかなり改善している一方、実務モデルとしては
+  残差構造・ベースライン構造・運用上の整合性に改善余地がある
 
-## 1. 変換モジュール（純 numpy・ユニットテスト） ✅
+## この改訂版での重要な前提（クロスレビュー反映）
 
-- [x] `adstock.py`: 幾何減衰 / Weibull / FIR
-- [x] `saturation.py`: Hill / Logistic / Log / Power
-- [x] `tests/test_adstock.py` / `tests/test_saturation.py`（38 tests green）
+現状コードを精査した結果、forward semantics が **すでに二系統に分裂している** ことが判明した。
+これは「中長期で起きうるリスク」ではなく、いま存在する不整合である。
 
-## 2. EDA & 前処理 ✅
+- [`src/mmm/predict.py`](/home/tcatb/work/mmm/src/mmm/predict.py:99) … 地域ごと・日付順に
+  **ゼロ初期状態から adstock を逐次畳み込む**逐次シミュレーション
+- [`src/mmm/optimize.py`](/home/tcatb/work/mmm/src/mmm/optimize.py:48) … adstock を**一切呼ばず**、
+  正規化 adstock の steady-state 仮定で saturation を直接評価する
 
-- [x] `preprocess.to_weekly` — 週次集計（W-MON）・地域別 reindex
-- [x] `preprocess.impute` — メディア 0 補完 / コントロール時間補間
-- [x] `preprocess.build_model_frame` — tidy 整形・`region_idx`・NaN 検証
-- [x] **スケーリング規約**: メディアは飽和関数の前提（非負・原点で0）を守るため
-      **min-max [0,1] 正規化**（z スコア標準化は負値を生むため不可）。コントロールは標準化。
-      実装は `model._prepare_panels`（メディア max スケール / コントロール標準化）。
-      これにより飽和の半飽和点 `kappa`/`mu` の事前を観測域 [0,1] に合わせられる。
-- [x] `eda.correlation_matrix` / `eda.vif` — 多重共線性スクリーニング
-- [x] `eda.ccf_lags` — チャネル別 CCF でラグ目安
-- [x] `tests/test_preprocess.py` / `tests/test_eda.py`（合成データ, 18 tests green）
-- [x] `notebooks/01_eda.ipynb`
-
-## 3. 階層ベイズ実装 ✅
-
-- [x] `model.build_model` — PyMC モデル（地域部分プーリング, non-centered）
-  - [x] チャネル別 Adstock（ラグ最大4週, geometric/weibull）+ Saturation
-  - [x] **飽和の既定は `logistic`（形状1パラメータ）**。Hill は識別性が低いためオプション扱い
-        （使う場合は `kappa` を観測域中央値付近・`slope` を1近傍に寄せた情報的事前が必須／§8）
-  - [x] 階層的 L2 収縮事前分布（`coef_shrinkage`）— log-normal 非心化で β>0
-- [x] `model.fit` — NUTS サンプリング → `InferenceData`
-- [x] スモークテスト（小さな合成データでサンプリング完走, `tests/test_model.py`, `pymc` マーカー）
-
-## 4. 正則化と識別性 ✅
-
-- [x] `eda.recommend_shrinkage` — VIF から `coef_shrinkage` 事前分布スケールを推奨
-- [x] 強共線性時の補助関数を `eda` に追加:
-  - [x] `drop_collinear` — VIF を逐次再計算し閾値超過の最悪列を貪欲除去
-  - [x] `group_collinear` — `|相関|` 連結成分でチャネルをグルーピング
-  - [x] `principal_components` — 標準化 + SVD（純 numpy）で主成分化
-- [x] `tests/test_eda.py`（13 tests 追加 green）
-
-## 5. 検証・選択 ✅
-
-- [x] `model.prior_predictive_check` — **fit 前の必須チェック**: 事前予測が観測域を覆うか
-      （coverage / `covers_data`）。事前が狭すぎ／スケール不整合を早期検出（§8 のスケール落とし穴対策）。
-      `pipeline.run_pipeline` が既定で実行しレポートに記録。
-- [x] `model.loo_compare` — LOO-CV / WAIC（`arviz.compare`, rank 付き）
-- [x] `model.posterior_predictive_check` — rmse / mean_residual / coverage / r2 指標
-- [x] `tests/test_model_selection.py`（合成 InferenceData, 9 tests green, PyMC 非依存）
-- [x] ラグ長・変換形の選択を notebook 化（`notebooks/02_model.ipynb`）
-
-## 6. 予算最適化 ✅
-
-- [x] `optimize.response_curve` — 事後分布のレスポンス曲線（HDI 付き）
-- [x] `optimize.marginal_roi` — 限界 ROI（中心差分・事後分布）
-- [x] `optimize.optimize_budget` — 制約付き最適配分（scipy SLSQP）
-  - 定常状態仮定: 正規化 adstock は持続出稿の定常レベルを保つため配分は飽和レスポンスに帰着
-  - `model.build_model` が `media_scale`（出稿→飽和入力の倍率）を constant_data に永続化
-- [x] `tests/test_optimize.py`（合成 InferenceData, 19 tests green, PyMC 非依存）
-- [x] `notebooks/03_budget.ipynb`
-
-## 7. E2E 検証（合成データ） ✅
-
-- [x] `scripts/e2e_synthetic.py` — 階層合成データ生成 → `preprocess → eda → fit →
-      posterior-predictive → optimize` を一気通貫で実行しレポート出力
-  - 仕様: 週次104週 / 47地域 / 6チャネル / 幾何アドストック（ラグ4）/ Hill飽和 / 地域部分プーリング
-  - `--quick`・`--regions`・`--tune`・`--draws`・`--target-accept` で規模/サンプラを調整可
-- [x] `tests/test_e2e_synthetic.py` — 同パイプラインの統合スモーク（`pymc` マーカー, 6 tests green）
-- 検証結果:
-  - データ段: 平衡・NaN なしフレーム、CCF が channel→sales 強相関（0.5–0.64）でラグ繰越を検出、VIF 1.4–3.1
-  - 回復（事後平均）: チャネル重要度の順位回復 Spearman 0.66–0.83 / PPC r2≈0.72 / 予算は完全配分し限界 ROI 均等化
-  - **収束の限界（要対応の知見）**: 非心化済みでも `beta_sigma` 階層 funnel が深刻。
-    6地域 tune=2000/ta=0.95 でも発散 58%・R-hat≈2.3、47地域では ta=0.9 で 100%・ta=0.99 でも 62%。
-    点推定は有効だが信頼区間は信頼できない → §8 で再パラメータ化が必要
-  - **スケール前提**: モデルの係数事前分布は O(1) スケールの outcome を仮定。
-    仕様の baseline≈1000 はそのままだと振幅を係数で吸収できずアンダーフィット→サンプリング崩壊するため、
-    生成器側で outcome を O(1)–O(10) にリスケール（構造は保持）
-
-## 8. モデル頑健性（funnel 対策） ✅
-
-- [x] `beta_sigma` ハイパー事前分布スケールを設定可能化（`beta_sigma_scale`, 既定 0.25）
-- [x] プーリング強度を設定可能化（`pooling="partial"|"complete"`）— complete は per-region β を消し funnel 根絶
-- [x] **funnel の根本原因を特定**（`scripts/funnel_diagnostic.py`・per-param 診断）:
-      真因は `beta_sigma` 階層ではなく **Hill 飽和の `beta×slope×kappa` 過剰自由度の尾根**。
-      complete プーリング（β階層を完全除去）でも発散63%が残存し、intercept 階層は funnel でない
-      （`intercept_sigma` 発散時/正常時で平均一致）。`hill_kappa~HalfNormal(1)` が kappa>1 を許し
-      観測域外 half-saturation と β がトレードオフ。
-- [x] **解決策: `saturation_kind="logistic"`（形状1パラメータ）で尾根を除去**。
-      6地域で partial/complete とも発散 0%（Hill は同条件 63%）。
-- [x] **47地域規模で達成（§8.3）**: partial pooling + logistic, tune=1000, target_accept=0.95 で
-      **発散=0 / max R-hat=1.010 / Spearman=0.943 / PPC r2=0.949 / coverage=95.2%**
-      （Hill は ta=0.9 で100%・ta=0.99 でも62%発散だった）。信頼区間が初めて較正された。
-- [x] `tests/test_model.py::TestFunnelMitigation`（pooling/beta_sigma_scale 知見 + logistic 発散率回帰, 8 tests）
-
-## 9. 運用 ✅
-
-- [x] `src/mmm/pipeline.py` — 学習→PPC→予算最適化を一括実行（`run_pipeline`）、
-      成果物保存（`save_artifacts`: InferenceData=NetCDF + report.json + report.md）。
-      report 組立・保存は PyMC 非依存でユニットテスト可能。
-      **fail-closed**: 未収束 posterior（`is_converged`: R-hat<1.1 かつ発散率<1%）では予算最適化を保留。
-- [x] `scripts/run_demo.py` — 合成データで一気通貫実行する薄いエントリ（Docker CMD / CI 用）
-- [x] Docker CMD を再現実行（`run_demo.py --quick`）に更新
-- [x] `.github/workflows/retrain.yml` — 毎週月曜 cron + 手動実行で再学習し artifacts をアップロード
-- [x] `tests/test_pipeline.py`（report/保存/収束ゲート, 16 + pymc 2 tests）
+そのため本計画では、個別機能を足す前に **純 numpy の共通 forward evaluator を切り出す**ことを
+フェーズ1の基盤項目として明示する（後述 §2）。これを外すと、weibull parity（§4）・
+時変ベースライン（§3）・マルチ期間最適化（§6）が別々に進み、仕様差が再拡大する。
 
 ---
 
-### 現状 — 全項目完了 ✅
+## すぐ直すべき（フェーズ1）
 
-骨子（0）〜運用（9）まで全て完成・テスト green（135 tests: 非 PyMC 113 + PyMC マーカー 22、
-カバレッジ 80%）。
+### 1. 尤度と残差構造を強化する
 
-**§8 funnel の決着**: 診断により真因は `beta_sigma` 階層ではなく **Hill 飽和の
-`beta×slope×kappa` 過剰自由度の尾根**と特定。`saturation_kind="logistic"` を既定化して尾根を除去し、
-**47地域・partial pooling で発散=0 / R-hat=1.010 / Spearman=0.943 / PPC r2=0.949 / coverage=95.2%**
-を達成（Hill は ta=0.99 でも62%発散だった）。信頼区間が初めて較正された。
+#### 現状の問題
 
-**§9 運用**: `pipeline.run_pipeline`（prior predictive → fit → PPC → 予算最適化、未収束時は
-fail-closed）+ `save_artifacts`（NetCDF + JSON + MD）+ Docker CMD + 週次 retrain workflow。
+- 観測モデルが `Normal(mu, sigma)` の単純形のみで、残差分散も共通
+  - 参照: [`src/mmm/model.py`](/home/tcatb/work/mmm/src/mmm/model.py:372)（`sigma` と `pm.Normal("y", ...)`）
+- 週次 MMM で典型的な外れ値、時系列自己相関、地域別の分散差を吸収できない
+- その結果、係数や飽和パラメータに残差構造の歪みを押し込みやすい
 
-レビュー由来の堅牢性修正も反映: SLSQP 失敗の握りつぶし解消、未収束 posterior での最適化を保留。
+#### 変更案
 
-依存は `numpy<2` / `matplotlib<3.10` をアンカーに整合スナップショット（pymc 5.15.1 / pytensor 2.22.1 / arviz 0.23.4 / pymc-marketing 0.10.0）で固定。
+- 尤度を設定可能化する
+  - `likelihood="normal" | "student_t"` を `MMMConfig` に追加
+- 地域別分散を選べるようにする
+  - `sigma_by_region: bool = False`
+- **3段階**で実装する（同時投入は funnel/収束悪化を招くため厳密に分割）
+  - 第1段階: `StudentT` 尤度のみ追加して外れ値耐性を確保
+  - 第2段階: `sigma_by_region=True` を **地域別独立 `HalfNormal`** として追加
+  - 第3段階: `sigma` の階層化（`sigma_mu / sigma_sigma / sigma_z`）はさらに後段へ回す
 
-### 今後の拡張候補（任意・本 PLAN 範囲外）
+#### 実装ポイント
 
-- Hill を残す場合のチャネル別情報的事前（`kappa~Normal(median,0.1)`, `slope~LogNormal(0,0.25)`）と弱階層化
-- 飽和パラメータのチャネル間共有 / 弱階層化オプション
-- 全国予算最適化の2段配分（現状は地域指定が前提）
-- adstock/saturation と `pymc_marketing` テンソル演算の parity test
+- [`src/mmm/model.py`](/home/tcatb/work/mmm/src/mmm/model.py)
+  - `MMMConfig` に尤度設定を追加
+  - `build_model()` の末尾で `pm.Normal` / `pm.StudentT` を切り替える
+  - `nu` を可変にする場合は弱情報事前を明示する（例: `nu > 2` を保証する `Exponential` ベース）
+- [`src/mmm/pipeline.py`](/home/tcatb/work/mmm/src/mmm/pipeline.py)
+  - レポートに likelihood 種別と残差診断を含める
+- [`tests/test_model.py`](/home/tcatb/work/mmm/tests/test_model.py)
+  - build smoke test と sampling smoke test を尤度別に追加
+
+#### 受け入れ条件
+
+- `student_t` 指定でビルド・サンプリングが通る
+- 外れ値を含む合成データで `Normal` より PPC coverage が改善する
+- `sigma_by_region=True` で地域次元付き分散が posterior に現れる
+- StudentT 切替時に収束性（R-hat / 発散数）が `Normal` から悪化していない
+
+---
+
+### 2. 共通 forward evaluator を切り出す（基盤・新規）
+
+#### 現状の問題
+
+- 上述のとおり、`predict` と `optimize` が forward pass を**別々に実装**している
+  - `predict` = ゼロ初期状態の逐次 adstock 畳み込み
+    （[`src/mmm/predict.py`](/home/tcatb/work/mmm/src/mmm/predict.py:99)）
+  - `optimize` = adstock を呼ばない steady-state 応答曲線
+    （[`src/mmm/optimize.py`](/home/tcatb/work/mmm/src/mmm/optimize.py:48)）
+- この構造のまま weibull 対応（§4）やマルチ期間化（§6）を足すと、
+  state 遷移を片側だけに後付けした瞬間に両者の数値が乖離する
+
+#### 変更案
+
+- 純 numpy の **単一 forward simulator** を切り出す。最低限以下を受け取る:
+  - `media`（channel 別）/ `controls`
+  - `dates` または `time_index`
+  - `initial_adstock_state` もしくは過去 spend 履歴
+  - transform parameters（adstock / saturation）
+  - baseline basis metadata（§3 と連動）
+- その上で各呼び出し側を寄せる:
+  - `predict_outcome()` … この evaluator を 1 回呼ぶだけにする
+  - `optimize_budget()` … 正規化 adstock の steady-state を**特殊ケース**として使う
+  - 将来の multi-period optimizer（§6）… 同じ evaluator に spend path を入れる
+
+#### 実装ポイント
+
+- 新規ヘルパ（例: `src/mmm/forward.py`）に純 numpy simulator を置く
+- [`src/mmm/predict.py`](/home/tcatb/work/mmm/src/mmm/predict.py) / [`src/mmm/optimize.py`](/home/tcatb/work/mmm/src/mmm/optimize.py)
+  から重複した変換ロジックを除去し、新ヘルパへ委譲する
+- 変換層（`adstock.py` / `saturation.py`）の純 numpy 不変条件は維持する
+
+#### 受け入れ条件
+
+- `predict` と `optimize`（steady-state）が同一パラメータで整合する
+  - 同一 spend を十分長く持続させたとき、逐次 simulator の末尾値が
+    steady-state 応答に収束する parity test が通る
+- 既存の予測・最適化・API テストを壊さない
+- evaluator は PyMC 非依存（変換層テストが重い依存を要求しない原則を維持）
+
+---
+
+### 3. 時変ベースラインをモデル内に持たせる
+
+#### 現状の問題
+
+- ベースラインは地域別切片のみで、時間変動は control 列に外出しされている
+  - 参照: [`src/mmm/model.py`](/home/tcatb/work/mmm/src/mmm/model.py:317)（intercept ブロック 317–321 行）
+- トレンド、季節性、構造変化が media 効果に混入しやすい
+- 実データ投入時に「control をどこまで作り込むか」で推定品質が大きくぶれる
+
+#### 変更案
+
+- 最低限の時変ベースラインをモデル内オプションとして追加する
+  - `seasonality_period: int | None = 52`
+  - `include_trend: bool = False`
+- 第1段階は実装コストの低い決定論的基底で十分
+  - Fourier seasonal terms
+  - 線形 trend（**centered time index** にして intercept との強相関を避ける）
+- 地域別差を強く入れすぎない
+  - まずは全地域共有の季節性・トレンド
+  - 必要なら後で部分プーリング化
+
+#### 実装ポイント
+
+- [`src/mmm/model.py`](/home/tcatb/work/mmm/src/mmm/model.py)
+  - `_prepare_panels()` で週 index を**数値**として保持する
+    （現状 `_Panels.weeks` は文字列 coord: [model.py](/home/tcatb/work/mmm/src/mmm/model.py:117)）
+  - `build_model()` 内で seasonal/trend basis を組み立て、`mu` に足す
+  - **basis メタデータを `pm.Data` として永続化**する（下記の理由）
+- [`src/mmm/predict.py`](/home/tcatb/work/mmm/src/mmm/predict.py)
+  - 学習時と同じ基底を deterministic に再現する（§2 の evaluator 経由）
+- [`src/mmm/preprocess.py`](/home/tcatb/work/mmm/src/mmm/preprocess.py)
+  - 前処理責務は増やしすぎず、モデル内部で完結させる
+
+#### parity を満たすための必須事項
+
+現状 `predict` が `constant_data` から読むのは `media_scale / control_mean / control_std` のみ
+（[predict.py](/home/tcatb/work/mmm/src/mmm/predict.py:80)）。
+基底を model に足すだけでは out-of-sample で静かにズレるため、最低限以下を永続化する:
+
+- `time_origin`
+- `seasonality_period`
+- `fourier_order`
+- `include_trend`
+- 必要なら centered/scaled の規約
+
+加えて:
+
+- **trend の学習レンジ外への外挿挙動**（clip するか線形に伸ばすか）を明示する
+- **control 列に既に季節プロキシがある場合の二重計上**に注意し、
+  in-model 季節性と control の役割分担を明確化する（`gamma` との識別性が崩れる）
+
+#### 受け入れ条件
+
+- 季節性ありの合成データで、seasonality オプション有効時に PPC `r2` が改善する
+- media 係数の過大推定が抑えられる
+- `predict()` が学習時と同じ季節・トレンド項を再現する
+  （basis メタデータを保存した予測が、学習時 `mu` と一致する parity test が通る）
+
+---
+
+### 4. 学習モデルと予測器の仕様差をなくす（weibull parity）
+
+#### 現状の問題
+
+- 学習側は `geometric` / `weibull` adstock を持つ
+  - 参照: [`src/mmm/model.py`](/home/tcatb/work/mmm/src/mmm/model.py:338)（分岐）/
+    [`model.py`](/home/tcatb/work/mmm/src/mmm/model.py:353)（チャネルループ内の変換）
+- 予測側は `geometric` のみ対応で、`weibull` は `NotImplementedError`
+  - 参照: [`src/mmm/predict.py`](/home/tcatb/work/mmm/src/mmm/predict.py:64)
+- 「学習できるが forward prediction できない」状態は API として弱い
+
+#### weibull は既に二重実装されている（罠の明示）
+
+「weibull を足すだけ」では不十分。現状すでに2つの weibull 実装が混在する:
+
+- 純 numpy: [`adstock.py`](/home/tcatb/work/mmm/src/mmm/adstock.py:79)
+  `weibull_adstock(x, shape, scale, l_max=8, ...)`
+- pymc_marketing 版（build_model 内）:
+  [`model.py`](/home/tcatb/work/mmm/src/mmm/model.py:356) `weibull_adstock(x_c, lam, k, l_max, axis=0, ...)`
+- さらに同じ model.py の `_reference_response_means`
+  （[model.py](/home/tcatb/work/mmm/src/mmm/model.py:203)）は **numpy 版**を
+  `shape=_REF_WEIBULL_K, scale=_REF_WEIBULL_LAM` で呼ぶ
+
+つまり `k ↔ shape`・`lam ↔ scale` という暗黙マッピングが存在し、かつ pymc_marketing の
+weibull は PDF/CDF の形態差を持つ。predict に weibull を入れる際は、posterior の
+`adstock_lam / adstock_k` を numpy 版の `scale / shape` に正しく対応させ、
+**学習で使った pymc_marketing の形態と数値一致するか**を必ず検証する必要がある。
+（numpy 版の `l_max` デフォルトが 8、model は `adstock_max_lag=4` という不整合にも注意。明示渡しで実害は無いが地雷。）
+
+#### 変更案
+
+- §2 の共通 evaluator に weibull 経路を実装し、`predict` をそこへ委譲する
+- pymc_marketing 版との数値 parity を golden test で固定する
+
+#### 実装ポイント
+
+- [`src/mmm/predict.py`](/home/tcatb/work/mmm/src/mmm/predict.py) / 共通 evaluator
+  - `weibull_adstock` を導入し、channel ごとの変換分岐を model 側に合わせる
+- [`tests/test_predict.py`](/home/tcatb/work/mmm/tests/test_predict.py)
+  - geometric / weibull 両方の予測テストを追加
+  - Hill / logistic の shape と有限値性を確認
+
+#### 受け入れ条件
+
+- `adstock_kind="weibull"` でも `predict()` が動く
+- 学習設定の全組み合わせで `predict()` が `NotImplementedError` を出さない
+- **pymc_marketing との weibull 数値 parity golden test** が通る
+- **`build_model` の deterministic `mu` と `predict_outcome` の一致テスト**が通る
+- 既存の最適化・API テストを壊さない
+
+---
+
+## 中長期で設計を変える（フェーズ2）
+
+> 注: 中長期は依存関係を考慮し、**control/baseline と forward semantics を固めてから**
+> 自由度の大きい拡張に進む。地域別 transform パラメータ（§7）は最も識別性を損なうため最後尾に置く。
+
+### 5. ベースラインとコントロールを階層時系列モデルへ寄せる
+
+#### 現状の問題
+
+- control 効果 `gamma` は全地域共有
+  - 参照: [`src/mmm/model.py`](/home/tcatb/work/mmm/src/mmm/model.py:368)
+- ベースラインも切片中心で、構造変化を吸収しづらい
+- 実データでは価格感度、販促感度、マクロ感応度が地域ごとに異なるはず
+
+#### 設計変更案
+
+- control 効果を部分プーリング化する
+  - `gamma(region, control)` を非中心化で導入
+- ベースラインを状態空間的に拡張する
+  - local level
+  - local linear trend
+  - changepoint
+
+#### 推奨順
+
+1. control の地域別部分プーリング
+2. （共有 seasonal/trend はフェーズ1 §3 で導入済みを前提）
+3. local level / changepoint
+
+#### 成功条件
+
+- ベースラインの吸収で media 係数の安定性が上がる
+- holdout 予測性能が改善する
+- 追加自由度に対して収束性が維持される
+
+---
+
+### 6. 予算最適化をマルチ期間シミュレーションへ拡張する
+
+#### 現状の問題
+
+- 現在の最適化は定常・持続出稿前提
+  - 参照: [`src/mmm/optimize.py`](/home/tcatb/work/mmm/src/mmm/optimize.py:7)
+- そのため carryover の立ち上がり・減衰を使う配分に対応できない
+- 「四半期でどう配るか」「短期キャンペーンをどこに寄せるか」の問いに弱い
+
+#### 設計変更案
+
+- 最適化対象を `channel x period` の spend path に変える
+- §2 の共通 evaluator を使って状態遷移込みで forward simulate する
+  - adstock state を period ごとに更新
+  - 予算制約は合計または期間別に設定
+- 出力も単一表ではなく計画表にする
+  - `period`, `channel`, `spend`, `expected_contribution`, `marginal_roi`
+
+#### 実装イメージ
+
+- [`src/mmm/optimize.py`](/home/tcatb/work/mmm/src/mmm/optimize.py)
+  - `_ChannelResponse` を単期の静的関数から、共通 evaluator を呼ぶ評価器に置き換える
+- 共通 evaluator（§2）に spend path / initial state を渡せるようにする
+
+#### 成功条件
+
+- 単期最適化を後方互換で維持する
+- 複数期間の spend path を評価できる
+- carryover を考慮した配分が単期解と区別される
+
+---
+
+### 7. 変換パラメータを地域差まで拡張する（最後尾・最も慎重に）
+
+#### 現状の問題
+
+- `adstock_alpha` / `sat_lam` などはチャネル単位で全地域共有
+  - 参照: [`src/mmm/model.py`](/home/tcatb/work/mmm/src/mmm/model.py:343)（per-channel の変換ハイパー）
+- 地域ごとの差は実質 `beta(region, channel)` だけで吸収している
+  - 参照: [`model.py`](/home/tcatb/work/mmm/src/mmm/model.py:323)（region-channel の beta 階層）
+- 反応速度と効果量が混ざり、係数の解釈が鈍る
+
+#### 設計変更案
+
+- region-channel の変換パラメータを部分プーリングで導入する
+  - 例: `adstock_alpha_mu[channel]`, `adstock_alpha_sigma[channel]`,
+    `adstock_alpha_z[region, channel]`
+- ただし一気に自由度を増やさない
+  - 第1段階: 主要チャネルのみ対応
+  - 第2段階: 地域クラスタ単位共有
+
+#### リスク
+
+- 再び funnel を深くする
+- Hill と組み合わせると識別性がさらに悪化する
+- **baseline/control を先に固めないと、追加自由度が baseline misspecification を吸って
+  recoverability が悪化する**
+
+#### 先に必要なこと
+
+- logistic 飽和を前提にする
+- §5（control/baseline）と §2（forward semantics）が完了していること
+- diagnostics を region-channel 粒度で強化する
+- 合成データで recoverability を確認する
+
+---
+
+## 実装順の提案
+
+### フェーズ1
+
+1. 尤度強化（§1: StudentT → 独立 regional σ → 階層 σ）
+2. 共通 forward evaluator の切り出し（§2: 基盤）
+3. 共有 seasonal/trend の追加（§3: basis メタデータ永続化込み）
+4. 予測器の weibull parity 完成（§4: evaluator の上で）
+
+### フェーズ2
+
+1. control の部分プーリング（§5）
+2. マルチ期間最適化（§6）
+3. region-channel 変換パラメータ（§7: 最後尾）
+
+---
+
+## チェックリスト
+
+進捗はこのチェックリストで管理する。各項目は対応する節（§）の受け入れ条件を満たした時点で完了とする。
+
+### フェーズ1
+
+- [ ] **§1 尤度・残差構造の強化**
+  - [x] `MMMConfig` に `likelihood="normal" | "student_t"` を追加
+  - [x] `build_model()` 末尾で `pm.Normal` / `pm.StudentT` を切替（`nu` に弱情報事前。`nu = 2 + Exponential(mean 10)` で nu>2 を保証）
+  - [x] 第2段階: `sigma_by_region` を地域別独立 `HalfNormal` で追加
+  - [ ] 第3段階: `sigma` の階層化（計画本文どおり「さらに後段へ回す」— フェーズ1では意図的に保留）
+  - [x] `pipeline.py` レポートに likelihood 種別・残差診断を追加
+  - [x] 尤度別の build / sampling smoke test を追加
+  - [x] 受け入れ: 外れ値合成データで StudentT が σ を膨らませない（収束も悪化しない）
+        ※「PPC coverage 改善」は Normal が σ 膨張で外れ値を"被覆"するため近接タイになり弁別力が低い。
+        外れ値耐性のより忠実な指標として σ 非膨張を検証する形に置換した。
+- [x] **§2 共通 forward evaluator の切り出し（基盤）**
+  - [x] 純 numpy simulator を新規ヘルパ（例 `src/mmm/forward.py`）に実装
+  - [x] `predict_outcome()` を evaluator 呼び出しへ委譲
+  - [x] `optimize` の steady-state を evaluator の特殊ケース化
+  - [x] PyMC 非依存を維持（変換層テストが重い依存を要求しない）
+  - [x] 受け入れ: predict と optimize(steady-state) の parity test 通過 / 既存テスト不破壊
+- [x] **§3 時変ベースライン（共有 seasonal/trend）**
+  - [x] `MMMConfig` に `seasonality_period` / `fourier_order` / `include_trend` を追加（既定オフ＝後方互換）
+  - [x] `_prepare_panels()` で週 index を数値保持（`_Panels.week_index` / `time_origin`）
+  - [x] `build_model()` で Fourier/centered-trend basis を `mu` に加算（純 numpy 基底は `forward.py`）
+  - [x] basis メタデータを `pm.Data` で永続化：データ依存アンカー（`time_origin` / `time_center`）を
+        constant_data に保存。`seasonality_period` / `fourier_order` / `include_trend` は config レベル
+        （`predict` に config を渡す既存規約＋report の config に記録）で再現。
+  - [x] trend の学習レンジ外 外挿挙動を明示（`trend_basis` docstring: clip せず線形に延長）
+  - [x] control 季節プロキシとの二重計上を確認・整理（既定オフ＋config コメントで gamma との
+        識別性リスクを明記。実データでの role 分担は実データ作業時に判断）
+  - [x] 受け入れ: 季節性合成データで PPC `r2` 改善 / predict が学習時 basis を再現（parity test）
+- [x] **§4 予測器の weibull parity 完成**
+  - [x] 共通 evaluator に weibull 経路を実装（`k↔shape` / `lam↔scale` マッピング確認）
+  - [x] pymc_marketing 版との数値 parity golden test
+  - [x] `build_model` の deterministic `mu` と `predict_outcome` の一致テスト
+  - [x] 受け入れ: 全 adstock/saturation 組合せで `predict()` が `NotImplementedError` を出さない
+
+### フェーズ2
+
+- [ ] **§5 control / baseline の階層時系列化**
+  - [ ] `gamma(region, control)` を非中心化で導入
+  - [ ] local level / local linear trend / changepoint を段階導入
+  - [ ] 受け入れ: media 係数の安定性向上 / holdout 予測改善 / 収束維持
+- [ ] **§6 マルチ期間予算最適化**
+  - [ ] 最適化対象を `channel x period` の spend path に拡張
+  - [ ] evaluator に spend path / initial state を渡せるようにする
+  - [ ] 出力を計画表（`period, channel, spend, expected_contribution, marginal_roi`）に
+  - [ ] 受け入れ: 単期最適化の後方互換維持 / carryover 考慮配分が単期解と区別される
+- [ ] **§7 region-channel 変換パラメータ（最後尾）**
+  - [ ] §2・§5 完了を前提に着手
+  - [ ] 主要チャネルのみ部分プーリングで `adstock_alpha` / `sat_lam` を地域差化
+  - [ ] region-channel 粒度の diagnostics 強化
+  - [ ] 受け入れ: 合成データで recoverability 確認 / funnel 悪化なし
+
+### テスト（横断）
+
+- [x] model vs predict の数値 parity test
+- [x] forward evaluator の steady-state 収束 test
+- [x] weibull golden test（pymc_marketing 版 vs numpy 版）
+- [x] 時変 baseline の out-of-sample 再現 test
+- [ ] multi-period optimizer の state carryover test（front-load vs flat）
+- [x] likelihood 切替時の convergence regression test
+- [ ] regional transform の recoverability test（十分 / 不十分データ）
+
+---
+
+## テスト戦略（追加すべきもの）
+
+既存テストは build/smoke と deterministic predict/optimize の単体が中心で良い土台がある。
+本計画に対しては次を追加する:
+
+- **model vs predict の数値 parity test**: 同一パラメータ固定で `build_model` の
+  deterministic `mu` と `predict_outcome` を比較
+- **forward evaluator の steady-state 収束 test**: 持続 spend で逐次 simulator の末尾が
+  steady-state 応答に収束する
+- **weibull golden test**: pymc_marketing 版と numpy 版の数値一致
+- **時変 baseline の out-of-sample 再現 test**: basis メタデータを保存した予測が
+  学習時 `mu` と一致する
+- **multi-period optimizer の state carryover test**: 同予算総額でも front-load と flat で
+  結果が変わる
+- **likelihood 切替時の convergence regression test**
+- **regional transform の recoverability test**: 十分データ / 不十分データ両方を回す
+
+---
+
+## 非目標
+
+当面は以下をこの計画のスコープ外とする。
+
+- Hill 飽和を主経路へ戻すこと
+- フル自動のモデル探索基盤
+- MCMC 以外の推論法への置換
+- 因果識別のための実験設計や geo-lift 連携
+
+---
+
+## 補足
+
+現行コードの強みは、変換層・推論・最適化が既に分離されており、
+改善対象が比較的局所化されていることにある。
+逆に、`model` と `predict` と `optimize` の forward semantics がずれると、
+API は動いても意思決定系の信頼性が落ちる。実際その分裂は既に存在しているため、
+短期ではまず **共通 forward evaluator による整合**と、
+残差構造・ベースライン構造の強化を優先する。
+地域別 transform パラメータのような自由度の大きい拡張は、
+baseline/control/forward semantics を固めた後に回す。
