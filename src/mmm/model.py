@@ -223,9 +223,7 @@ def _validate_contribution_prior(prior: dict[str, float], media: list[str]) -> N
         )
     for ch, share in prior.items():
         if not 0.0 < float(share) < 1.0:
-            raise ValueError(
-                f"media_contribution_prior[{ch!r}] must be in (0, 1), got {share}"
-            )
+            raise ValueError(f"media_contribution_prior[{ch!r}] must be in (0, 1), got {share}")
     total = float(sum(prior.values()))
     if total >= 1.0:
         raise ValueError(

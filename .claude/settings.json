@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get(\"tool_input\",{}).get(\"file_path\",\"\"))' 2>/dev/null); case \"$f\" in *.py) [ -x .venv/bin/ruff ] && { .venv/bin/ruff check --fix \"$f\" 2>&1; .venv/bin/ruff format \"$f\" >/dev/null 2>&1; }; [ -x .venv/bin/mypy ] && .venv/bin/mypy 2>&1 | tail -n 5 >&2 || true;; esac"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get(\"tool_input\",{}).get(\"file_path\",\"\"))' 2>/dev/null); case \"$f\" in */data/raw/*|*/data/processed/*|*/.env|*/.env.*|*.nc) echo \"Blocked: '$f' is protected (real/processed data, secrets, or posterior artifacts must not be written by the agent — see CLAUDE.md データ規約).\" >&2; exit 2;; esac"
+          }
+        ]
+      }
+    ]
+  }
+}
