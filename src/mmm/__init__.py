@@ -3,15 +3,45 @@
 Pipeline:
     eda -> preprocess -> (adstock + saturation) -> model -> optimize
 
-The transform layer (:mod:`mmm.adstock`, :mod:`mmm.saturation`) is pure numpy
-and fully unit tested. The Bayesian model (:mod:`mmm.model`) is built on
-PyMC / pymc-marketing with regional partial pooling.
+Quick start
+-----------
+The high-level :class:`~mmm.api.MMM` facade bundles the whole workflow::
+
+    from mmm import MMM
+
+    mmm = MMM(outcome="sales", media=["tv", "digital"], controls=["price"])
+    mmm.fit(frame, draws=1000, tune=1000)
+    mmm.posterior_predictive_check()
+    plan = mmm.optimize_budget(total=100_000)
+
+The transform layer (:mod:`mmm.adstock`, :mod:`mmm.saturation`) and the forward
+predictor (:mod:`mmm.predict`) are pure numpy and fully unit tested. The Bayesian
+model (:mod:`mmm.model`) is built on PyMC / pymc-marketing with regional partial
+pooling; PyMC is imported lazily, so importing :mod:`mmm` stays lightweight.
 """
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
-from mmm import adstock, saturation
+from mmm import adstock, eda, model, optimize, pipeline, predict, preprocess, saturation
+from mmm.api import MMM
+from mmm.model import MMMConfig
+from mmm.preprocess import WeeklyConfig
 
-__all__ = ["adstock", "saturation", "__version__"]
+__all__ = [
+    # high-level facade + configs
+    "MMM",
+    "MMMConfig",
+    "WeeklyConfig",
+    # functional modules
+    "adstock",
+    "saturation",
+    "preprocess",
+    "eda",
+    "model",
+    "optimize",
+    "predict",
+    "pipeline",
+    "__version__",
+]

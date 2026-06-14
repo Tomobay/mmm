@@ -80,6 +80,8 @@ class _Panels:
     media: np.ndarray  # (W, R, C) max-scaled per channel
     controls: np.ndarray  # (W, R, K) standardized per control (K may be 0)
     media_scale: np.ndarray  # (C,) per-channel max used to scale spend -> pressure
+    control_mean: np.ndarray  # (K,) per-control training mean used to standardize
+    control_std: np.ndarray  # (K,) per-control training std used to standardize
     regions: list[str]
     weeks: list[str]
 
@@ -128,14 +130,20 @@ def _prepare_panels(df: pd.DataFrame, config: MMMConfig) -> _Panels:
         mean = controls.mean(axis=(0, 1), keepdims=True)
         std = controls.std(axis=(0, 1), keepdims=True)
         controls = (controls - mean) / np.where(std == 0.0, 1.0, std)
+        control_mean = mean.reshape(-1)
+        control_std = std.reshape(-1)
     else:
         controls = np.empty((y.shape[0], y.shape[1], 0))
+        control_mean = np.empty(0)
+        control_std = np.empty(0)
 
     return _Panels(
         y=y,
         media=media,
         controls=controls,
         media_scale=media_scale.reshape(-1),
+        control_mean=control_mean,
+        control_std=control_std,
         regions=[str(r) for r in regions],
         weeks=[str(w) for w in weeks],
     )
@@ -169,8 +177,13 @@ def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
 
     with pm.Model(coords=coords) as model:
         # Persist the spend->pressure scaling so the posterior is self-describing
-        # for budget optimization (mmm.optimize reads idata.constant_data).
+        # for budget optimization (mmm.optimize reads idata.constant_data) and for
+        # deterministic out-of-sample prediction (mmm.predict). Control standardization
+        # stats are persisted too so new data is scaled with the *training* moments.
         pm.Data("media_scale", p.media_scale, dims="channel")
+        if config.controls:
+            pm.Data("control_mean", p.control_mean, dims="control")
+            pm.Data("control_std", p.control_std, dims="control")
 
         # --- region intercept (non-centered) ---
         a_mu = pm.Normal("intercept_mu", mu=float(p.y.mean()), sigma=float(p.y.std()) + 1e-6)

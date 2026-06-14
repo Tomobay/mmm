@@ -9,6 +9,33 @@
 
 ---
 
+## クイックスタート
+
+高水準ファサード `MMM` が設定・学習・診断・予測・予算最適化を1つのオブジェクトに束ねる。
+学習済み事後分布は `mmm.idata_` でそのまま参照できる。
+
+```python
+from mmm import MMM
+
+mmm = MMM(outcome="sales", media=["tv", "digital"], controls=["price"])
+mmm.fit(frame, draws=1000, tune=1000)          # NUTS サンプリング
+
+mmm.posterior_predictive_check()               # rmse / r2 / coverage
+mmm.predict(new_frame)                          # 事後平均パラメータでの点予測
+mmm.response_curve("tv", grid)                  # レスポンス曲線（HDI 付き）
+plan = mmm.optimize_budget(total=100_000)       # 制約付き最適配分
+```
+
+`MMM.run(frame, budget_total=...)` は `学習 → PPC → 予算最適化` を一括実行し
+`PipelineResult` を返す（`mmm.pipeline.save_artifacts` で永続化）。
+低水準の関数 API（`mmm.model` / `mmm.optimize` / `mmm.predict` / `mmm.pipeline`）も
+引き続き直接利用できる。
+
+> `import mmm` 時点では PyMC を読み込まない（サンプリングを行うメソッド内で遅延 import）。
+> 既存の事後分布からの `predict` / `optimize_budget` は PyMC 不要で動く。
+
+---
+
 ## 特徴
 
 - **変換層**（純 numpy・ユニットテスト済み）
@@ -26,11 +53,14 @@
 ```
 mmm/
 ├── src/mmm/
+│   ├── __init__.py    # `from mmm import MMM` の公開 API
+│   ├── api.py         # 高水準ファサード `MMM`（fit/predict/optimize_budget …）
 │   ├── eda.py         # 相関行列 / VIF / CCF（ラグ目安）
 │   ├── preprocess.py  # 週次集計・欠損補完・モデリングフレーム構築
-│   ├── adstock.py     # Adstock 変換（実装済み・テスト済み）
-│   ├── saturation.py  # Saturation 変換（実装済み・テスト済み）
+│   ├── adstock.py     # Adstock 変換（純 numpy・テスト済み）
+│   ├── saturation.py  # Saturation 変換（純 numpy・テスト済み）
 │   ├── model.py       # 階層ベイズモデル（PyMC）
+│   ├── predict.py     # 事後平均での決定論的フォワード予測（純 numpy）
 │   ├── optimize.py    # 予算最適化（ROI / 限界 ROI）
 │   └── pipeline.py    # 学習→最適化→成果物保存の運用エントリ
 ├── scripts/
