@@ -84,6 +84,7 @@ def assemble_report(
     min_ess: float,
     ppc: dict,
     allocation: pd.DataFrame | None,
+    prior_check: dict | None = None,
     budget_skipped_reason: str | None = None,
     generated_at: str | None = None,
 ) -> dict:
@@ -107,6 +108,7 @@ def assemble_report(
             "min_ess_bulk": min_ess,
             "converged": is_converged(max_rhat, div_rate),
         },
+        "prior_predictive_check": prior_check,
         "posterior_predictive": ppc,
         "budget_allocation": (
             allocation.to_dict(orient="records") if allocation is not None else None
@@ -140,6 +142,11 @@ def report_to_markdown(report: dict) -> str:
         f"- r2: {ppc.get('r2', float('nan')):.3f}   rmse: {ppc.get('rmse', float('nan')):.3f}",
         f"- coverage@{ppc.get('hdi_prob', 0.94):.0%}: {ppc.get('coverage', float('nan')):.1%}",
     ]
+    prior = report.get("prior_predictive_check")
+    if prior:
+        ok = "✅" if prior.get("covers_data") else "⚠️ priors miss data"
+        lines += ["", "## Prior Predictive Check",
+                  f"- coverage: {prior.get('coverage', float('nan')):.1%}  {ok}"]
     alloc = report.get("budget_allocation")
     if alloc:
         lines += [
@@ -186,6 +193,7 @@ def run_pipeline(
     budget_total: float | None = None,
     budget_region: str | None = None,
     require_convergence: bool = True,
+    prior_check: bool = True,
     progressbar: bool = False,
 ) -> PipelineResult:
     """Fit, run a posterior-predictive check, and optionally optimize budget.
@@ -204,8 +212,12 @@ def run_pipeline(
     import arviz as az
     import pymc as pm
 
-    from .model import build_model, fit, posterior_predictive_check
+    from .model import build_model, fit, posterior_predictive_check, prior_predictive_check
     from .optimize import BudgetConstraint, optimize_budget
+
+    prior_check_result = (
+        prior_predictive_check(frame, config, random_seed=random_seed) if prior_check else None
+    )
 
     idata = fit(
         frame, config, draws=draws, tune=tune, chains=chains, cores=chains,
@@ -253,6 +265,7 @@ def run_pipeline(
         min_ess=min_ess,
         ppc=ppc,
         allocation=allocation,
+        prior_check=prior_check_result,
         budget_skipped_reason=budget_skipped_reason,
     )
     return PipelineResult(idata=idata, report=report, allocation=allocation)

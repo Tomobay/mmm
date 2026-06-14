@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mmm.model import MMMConfig, build_model, fit
+from mmm.model import MMMConfig, build_model, fit, prior_predictive_check
 from mmm.preprocess import WeeklyConfig, build_model_frame
 
 pytestmark = pytest.mark.pymc
@@ -143,6 +143,23 @@ class TestFunnelMitigation:
         beta = idata.posterior["beta"].to_numpy()  # (chain, draw, region, channel)
         # every region shares the same coefficient within each draw
         assert np.allclose(beta[:, :, 0, :], beta[:, :, 1, :])
+
+
+class TestPriorPredictiveCheck:
+    """PLAN §8/§9: confirm the priors cover the observed data before fitting."""
+
+    def test_reports_coverage_and_flags_well_specified_priors(self):
+        out = prior_predictive_check(_toy_frame(), CONFIG, draws=200, random_seed=0)
+        assert out["n_obs"] == _toy_frame().shape[0]
+        assert 0.0 <= out["coverage"] <= 1.0
+        assert 0.0 < out["hdi_prob"] < 1.0
+        # The intercept/sigma priors adapt to the outcome's mean/sd, so a
+        # well-formed frame's data sits inside the prior predictive envelope.
+        assert out["covers_data"] is True
+
+    def test_rejects_bad_hdi_prob(self):
+        with pytest.raises(ValueError):
+            prior_predictive_check(_toy_frame(), CONFIG, hdi_prob=1.5)
 
 
 class TestFit:

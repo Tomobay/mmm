@@ -28,7 +28,14 @@ if TYPE_CHECKING:  # avoid importing the heavy stack at module load
     import arviz as az
     import pymc as pm
 
-__all__ = ["MMMConfig", "build_model", "fit", "loo_compare", "posterior_predictive_check"]
+__all__ = [
+    "MMMConfig",
+    "build_model",
+    "fit",
+    "loo_compare",
+    "prior_predictive_check",
+    "posterior_predictive_check",
+]
 
 _ADSTOCK_KINDS = ("geometric", "weibull")
 _SATURATION_KINDS = ("hill", "logistic")
@@ -46,7 +53,10 @@ class MMMConfig:
     date_col: str = "date"
     adstock_max_lag: int = 4
     adstock_kind: str = "geometric"  # "geometric" | "weibull"
-    saturation_kind: str = "hill"  # "hill" | "logistic"
+    # PLAN §8: logistic is the robust default — its single shape parameter avoids
+    # the Hill beta x slope x kappa ridge that drives NUTS divergences at scale.
+    # Hill remains available but needs informative kappa/slope priors to be stable.
+    saturation_kind: str = "logistic"  # "logistic" | "hill"
     # Hyper-prior scale for the hierarchical L2 shrinkage on channel betas.
     coef_shrinkage: float = 1.0
     # PLAN §8 (funnel mitigation):
@@ -271,6 +281,51 @@ def loo_compare(idatas: dict[str, az.InferenceData], *, ic: str = "loo") -> pd.D
         raise ValueError(f"ic must be one of {_IC_KINDS}")
 
     return az.compare(idatas, ic=cast(Literal["loo", "waic"], ic))
+
+
+def prior_predictive_check(
+    df: pd.DataFrame,
+    config: MMMConfig,
+    *,
+    draws: int = 500,
+    hdi_prob: float = 0.94,
+    random_seed: int | None = None,
+) -> dict:
+    """Sample the prior predictive and check it covers the observed outcome.
+
+    A mandatory pre-fit guard (PLAN §8/§9): if the priors cannot represent the
+    data's scale/curvature, the posterior geometry degenerates. Returns the
+    fraction of observed points inside the central ``hdi_prob`` prior-predictive
+    interval; ``covers_data`` flags whether that fraction clears 0.8 (the priors
+    do not exclude the data). The intercept/σ priors are scale-adaptive, so this
+    primarily catches priors that are *too narrow* to reach the data.
+    """
+    import pymc as pm
+
+    if not 0.0 < hdi_prob < 1.0:
+        raise ValueError("hdi_prob must be in (0, 1)")
+
+    panels = _prepare_panels(df, config)
+    observed = panels.y.ravel()
+
+    model = build_model(df, config)
+    with model:
+        idata = pm.sample_prior_predictive(samples=draws, random_seed=random_seed)
+
+    samples = idata.prior_predictive["y"].to_numpy()  # (1, draws, week, region)
+    flat = samples.reshape(-1, observed.size)  # (S, N)
+
+    tail = (1.0 - hdi_prob) / 2.0
+    lower = np.quantile(flat, tail, axis=0)
+    upper = np.quantile(flat, 1.0 - tail, axis=0)
+    coverage = float(np.mean((observed >= lower) & (observed <= upper)))
+
+    return {
+        "n_obs": int(observed.size),
+        "coverage": coverage,
+        "hdi_prob": float(hdi_prob),
+        "covers_data": bool(coverage >= 0.8),
+    }
 
 
 def posterior_predictive_check(

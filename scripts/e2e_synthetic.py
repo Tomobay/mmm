@@ -219,10 +219,10 @@ def main() -> int:
     )
     parser.add_argument(
         "--saturation",
-        choices=("hill", "logistic"),
-        default="hill",
-        help="saturation family. 'logistic' has one shape param vs Hill's two, "
-        "removing the beta/slope/kappa ridge that drives divergences (PLAN §8).",
+        choices=("logistic", "hill"),
+        default="logistic",
+        help="saturation family. 'logistic' (default) has one shape param vs Hill's "
+        "two, removing the beta/slope/kappa ridge that drives divergences (PLAN §8).",
     )
     parser.add_argument(
         "--adstock", choices=("geometric", "weibull"), default="geometric",
