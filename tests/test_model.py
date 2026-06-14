@@ -242,6 +242,89 @@ class TestLikelihood:
         assert np.isfinite(idata.posterior["nu"].to_numpy()).all()
 
 
+class TestTimeVaryingBaseline:
+    """PLAN §3: shared in-model seasonal/trend baseline + persisted anchors."""
+
+    def test_default_has_no_baseline_terms(self):
+        model = build_model(_toy_frame(), CONFIG)
+        names = set(model.named_vars)
+        assert "season_beta" not in names
+        assert "trend_beta" not in names
+        assert "time_origin" not in names
+
+    def test_seasonality_adds_fourier_block_and_anchors(self):
+        cfg = MMMConfig(
+            outcome="sales",
+            media=["tv", "search"],
+            controls=["price"],
+            saturation_kind="logistic",
+            seasonality_period=52,
+            fourier_order=3,
+        )
+        model = build_model(_toy_frame(), cfg)
+        names = set(model.named_vars)
+        assert {"season_beta", "time_origin", "time_center"} <= names
+        assert model.named_vars_to_dims["season_beta"] == ("fourier",)
+        assert list(model.coords["fourier"]) == [
+            "sin_1",
+            "cos_1",
+            "sin_2",
+            "cos_2",
+            "sin_3",
+            "cos_3",
+        ]
+
+    def test_trend_adds_trend_beta_and_anchors(self):
+        cfg = MMMConfig(
+            outcome="sales",
+            media=["tv", "search"],
+            controls=["price"],
+            saturation_kind="logistic",
+            include_trend=True,
+        )
+        model = build_model(_toy_frame(), cfg)
+        names = set(model.named_vars)
+        assert {"trend_beta", "time_origin", "time_center"} <= names
+
+    def test_invalid_seasonality_period_raises(self):
+        cfg = MMMConfig(outcome="sales", media=["tv", "search"], seasonality_period=0)
+        with pytest.raises(ValueError, match="seasonality_period"):
+            build_model(_toy_frame(), cfg)
+
+    def test_invalid_fourier_order_raises(self):
+        cfg = MMMConfig(
+            outcome="sales", media=["tv", "search"], seasonality_period=52, fourier_order=0
+        )
+        with pytest.raises(ValueError, match="fourier_order"):
+            build_model(_toy_frame(), cfg)
+
+    def test_seasonal_trend_sampling_completes(self):
+        cfg = MMMConfig(
+            outcome="sales",
+            media=["tv", "search"],
+            controls=["price"],
+            saturation_kind="logistic",
+            seasonality_period=52,
+            fourier_order=2,
+            include_trend=True,
+        )
+        idata = fit(
+            _toy_frame(),
+            cfg,
+            draws=20,
+            tune=20,
+            chains=1,
+            cores=1,
+            random_seed=0,
+            progressbar=False,
+            target_accept=0.9,
+        )
+        assert "season_beta" in idata.posterior.data_vars
+        assert "trend_beta" in idata.posterior.data_vars
+        assert "time_origin" in idata.constant_data
+        assert np.isfinite(idata.posterior["season_beta"].to_numpy()).all()
+
+
 class TestContributionPrior:
     """An informative per-channel contribution share shifts the beta_mu prior."""
 

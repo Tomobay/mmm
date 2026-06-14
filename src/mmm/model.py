@@ -28,6 +28,7 @@ from numpy.typing import NDArray
 # Pure-numpy transform layer (no PyMC); used to translate a target contribution
 # share into an informative beta_mu location at reference hyper-parameters.
 from .adstock import geometric_adstock, weibull_adstock
+from .forward import fourier_basis, fourier_feature_names, trend_basis
 from .saturation import hill_saturation, logistic_saturation
 
 if TYPE_CHECKING:  # avoid importing the heavy stack at module load
@@ -102,6 +103,17 @@ class MMMConfig:
     # When True, the observation scale is estimated per region (independent
     # HalfNormal) so heteroskedastic regions do not distort the shared coefficients.
     sigma_by_region: bool = False
+    # PLAN §3 (time-varying baseline): an in-model, all-region-shared seasonal +
+    # trend baseline so trend/seasonality is not mistakenly attributed to media.
+    #   seasonality_period -> cycle length in weeks (e.g. 52); None disables it.
+    #   fourier_order      -> number of sin/cos harmonic pairs (only when seasonal).
+    #   include_trend      -> add a centered linear trend term.
+    # Both default off so existing fits are unchanged; enable to absorb baseline
+    # structure. The deterministic basis (and its training-time anchors) are
+    # persisted so `predict` reproduces the exact same baseline out-of-sample.
+    seasonality_period: int | None = None
+    fourier_order: int = 2
+    include_trend: bool = False
     # Optional informative prior on each channel's *sales-contribution share*:
     # maps channel name -> expected fraction of the outcome contributed by that
     # channel (each in (0, 1); the specified shares must sum to < 1, since the
@@ -126,6 +138,8 @@ class _Panels:
     control_std: np.ndarray  # (K,) per-control training std used to standardize
     regions: list[str]
     weeks: list[str]
+    week_index: np.ndarray  # (W,) weeks elapsed since the first training week (float)
+    time_origin: float  # days since the unix epoch of the first training week
 
 
 def _prepare_panels(df: pd.DataFrame, config: MMMConfig) -> _Panels:
@@ -150,11 +164,22 @@ def _prepare_panels(df: pd.DataFrame, config: MMMConfig) -> _Panels:
         raise ValueError(f"likelihood must be one of {_LIKELIHOODS}")
     if config.beta_sigma_scale <= 0.0:
         raise ValueError("beta_sigma_scale must be > 0")
+    if config.seasonality_period is not None and config.seasonality_period <= 0:
+        raise ValueError("seasonality_period must be > 0 (or None to disable)")
+    if config.seasonality_period is not None and config.fourier_order < 1:
+        raise ValueError("fourier_order must be >= 1 when seasonality is enabled")
 
     work = df.copy()
     work[config.date_col] = pd.to_datetime(work[config.date_col])
     regions = sorted(work[config.region_col].unique())
     weeks = sorted(work[config.date_col].unique())
+
+    # Numeric week index (float weeks since the first week) for the deterministic
+    # seasonal/trend basis. Anchored to an absolute origin (days since epoch) so
+    # out-of-sample dates map onto the same axis at predict time.
+    week_days = (pd.to_datetime(list(weeks)) - pd.Timestamp(0)).days.to_numpy(dtype=float)
+    time_origin = float(week_days[0])
+    week_index = (week_days - time_origin) / 7.0
 
     def panel(col: str) -> np.ndarray:
         wide = work.pivot(index=config.date_col, columns=config.region_col, values=col)
@@ -190,6 +215,8 @@ def _prepare_panels(df: pd.DataFrame, config: MMMConfig) -> _Panels:
         control_std=control_std,
         regions=[str(r) for r in regions],
         weeks=[str(w) for w in weeks],
+        week_index=week_index,
+        time_origin=time_origin,
     )
 
 
@@ -315,6 +342,17 @@ def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
         "channel": list(config.media),
         "control": list(config.controls),
     }
+    # Deterministic seasonal/trend design (PLAN §3): shared across regions and
+    # built from the numeric week axis. ``time_center`` centers the trend on the
+    # training mean to decorrelate it from the intercept.
+    time_center = float(p.week_index.mean())
+    season_design = (
+        fourier_basis(p.week_index, period=config.seasonality_period, order=config.fourier_order)
+        if config.seasonality_period is not None
+        else None
+    )
+    if season_design is not None:
+        coords["fourier"] = fourier_feature_names(config.fourier_order)
 
     with pm.Model(coords=coords) as model:
         # Persist the spend->pressure scaling so the posterior is self-describing
@@ -325,6 +363,11 @@ def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
         if config.controls:
             pm.Data("control_mean", p.control_mean, dims="control")
             pm.Data("control_std", p.control_std, dims="control")
+        # Persist the seasonal/trend anchors so predict rebuilds the identical
+        # basis on the same numeric week axis (PLAN §3 parity requirement).
+        if season_design is not None or config.include_trend:
+            pm.Data("time_origin", p.time_origin)
+            pm.Data("time_center", time_center)
 
         # --- region intercept (non-centered) ---
         a_mu = pm.Normal("intercept_mu", mu=float(p.y.mean()), sigma=float(p.y.std()) + 1e-6)
@@ -379,6 +422,20 @@ def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
         if config.controls:
             gamma = pm.Normal("gamma", 0.0, 1.0, dims="control")
             mu = mu + pt.sum(p.controls * gamma[None, None, :], axis=-1)
+
+        # --- shared time-varying baseline (PLAN §3) ---
+        # Weakly-informative, outcome-scaled priors; the basis is a deterministic
+        # constant so these add an all-region-shared seasonal/trend signal to mu.
+        y_sd = float(p.y.std()) + 1e-6
+        if season_design is not None:
+            season_beta = pm.Normal("season_beta", 0.0, y_sd, dims="fourier")
+            mu = mu + pt.dot(pt.constant(season_design), season_beta)[:, None]
+        if config.include_trend:
+            centered = trend_basis(p.week_index, time_center=time_center)
+            span = float(np.max(np.abs(centered))) or 1.0
+            trend_beta = pm.Normal("trend_beta", 0.0, y_sd / span)
+            mu = mu + (trend_beta * pt.constant(centered))[:, None]
+
         mu = pm.Deterministic("mu", mu, dims=("week", "region"))
 
         # --- observation model (PLAN §1) ---

@@ -71,6 +71,8 @@ _DIAGNOSTIC_VARS = (
     "gamma",
     "sigma",
     "nu",
+    "season_beta",
+    "trend_beta",
 )
 
 

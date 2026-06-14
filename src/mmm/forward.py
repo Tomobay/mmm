@@ -8,15 +8,67 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .adstock import geometric_adstock, weibull_adstock
+
 AdstockKind = Literal["geometric", "weibull"]
 SaturationKind = Literal["logistic", "hill"]
 
 __all__ = [
     "apply_adstock",
     "apply_saturation",
+    "fourier_basis",
+    "fourier_feature_names",
     "steady_state_media_response",
     "transform_media",
+    "trend_basis",
 ]
+
+
+def fourier_basis(
+    time_index: NDArray[np.float64], *, period: float, order: int
+) -> NDArray[np.float64]:
+    """Deterministic seasonal design matrix ``(T, 2*order)`` of sin/cos harmonics.
+
+    ``time_index`` is the (float) number of base-unit periods elapsed since a fixed
+    origin (here: weeks since the first training week). Being periodic, the basis
+    extrapolates out-of-sample by simply continuing the cycle. Columns are
+    interleaved ``[sin_1, cos_1, sin_2, cos_2, ...]`` to match
+    :func:`fourier_feature_names`.
+    """
+    t = np.asarray(time_index, dtype=np.float64)
+    if t.ndim != 1:
+        raise ValueError(f"time_index must be 1-D, got shape {t.shape}")
+    if period <= 0:
+        raise ValueError("period must be > 0")
+    if order < 1:
+        raise ValueError("order must be >= 1")
+    cols = []
+    for k in range(1, order + 1):
+        angle = 2.0 * np.pi * float(k) * t / float(period)
+        cols.append(np.sin(angle))
+        cols.append(np.cos(angle))
+    return np.stack(cols, axis=1)
+
+
+def fourier_feature_names(order: int) -> list[str]:
+    """Coordinate labels for :func:`fourier_basis` columns (``sin_1``/``cos_1``...)."""
+    if order < 1:
+        raise ValueError("order must be >= 1")
+    names: list[str] = []
+    for k in range(1, order + 1):
+        names.append(f"sin_{k}")
+        names.append(f"cos_{k}")
+    return names
+
+
+def trend_basis(time_index: NDArray[np.float64], *, time_center: float) -> NDArray[np.float64]:
+    """Centered linear trend ``time_index - time_center`` (``(T,)``).
+
+    Centering on the *training* mean keeps the trend roughly orthogonal to the
+    intercept (avoiding the strong correlation that otherwise hurts sampling).
+    Out-of-sample the trend extends linearly (it is **not** clipped to the
+    training range), so forecasts continue the fitted slope.
+    """
+    return np.asarray(time_index, dtype=np.float64) - float(time_center)
 
 
 def apply_adstock(
@@ -94,9 +146,7 @@ def transform_media(
 
     scale = np.asarray(media_scale, dtype=np.float64)
     if scale.shape != (arr.shape[1],):
-        raise ValueError(
-            f"media_scale must have shape ({arr.shape[1]},), got {scale.shape}"
-        )
+        raise ValueError(f"media_scale must have shape ({arr.shape[1]},), got {scale.shape}")
 
     out = np.empty_like(arr)
     scaled_media = arr / scale[None, :]

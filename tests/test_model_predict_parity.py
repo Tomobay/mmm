@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mmm.forward import fourier_feature_names
 from mmm.model import MMMConfig, _prepare_panels, build_model
 from mmm.predict import predict_outcome
 
@@ -80,14 +81,23 @@ def _const_idata(panels, config: MMMConfig, values: dict[str, np.ndarray]) -> az
         constant_data["control_std"] = panels.control_std
         dims["control_mean"] = ["control"]
         dims["control_std"] = ["control"]
+    coords = {
+        "region": panels.regions,
+        "channel": list(config.media),
+        "control": list(config.controls),
+    }
+    if config.seasonality_period is not None or config.include_trend:
+        constant_data["time_origin"] = np.asarray(panels.time_origin)
+        constant_data["time_center"] = np.asarray(float(panels.week_index.mean()))
+    if config.seasonality_period is not None:
+        dims["season_beta"] = ["fourier"]
+        coords["fourier"] = fourier_feature_names(config.fourier_order)
+    if config.include_trend:
+        dims["trend_beta"] = []
     return az.from_dict(
         posterior=posterior,
         constant_data=constant_data,
-        coords={
-            "region": panels.regions,
-            "channel": list(config.media),
-            "control": list(config.controls),
-        },
+        coords=coords,
         dims=dims,
     )
 
@@ -137,6 +147,41 @@ def test_predict_matches_build_model_mu(adstock_kind: str, saturation_kind: str)
     else:
         values["hill_slope"] = np.abs(rng.normal(1.2, 0.2, size=n_c)) + 0.5
         values["hill_kappa"] = np.abs(rng.normal(0.6, 0.1, size=n_c)) + 0.3
+
+    mu = _eval_mu(model, values)
+    idata = _const_idata(panels, config, values)
+    pred = predict_outcome(idata, frame, config)
+    expected = _expected_per_row(frame, panels, config, mu)
+
+    np.testing.assert_allclose(pred, expected, rtol=1e-6, atol=1e-8)
+
+
+def test_predict_reproduces_seasonal_trend_baseline() -> None:
+    """PLAN §3 parity: predict rebuilds the exact seasonal + trend basis from the
+    persisted anchors, so its mu matches build_model's symbolic mu."""
+    frame = _frame()
+    config = MMMConfig(
+        outcome="sales",
+        media=["tv", "search"],
+        controls=["price"],
+        seasonality_period=52,
+        fourier_order=3,
+        include_trend=True,
+    )
+    panels = _prepare_panels(frame, config)
+    model = build_model(frame, config)
+
+    n_r, n_c, n_k = len(panels.regions), len(config.media), len(config.controls)
+    rng = np.random.default_rng(7)
+    values: dict[str, np.ndarray] = {
+        "intercept": rng.normal(5.0, 0.3, size=n_r),
+        "beta": np.abs(rng.normal(1.0, 0.2, size=(n_r, n_c))) + 0.3,
+        "gamma": rng.normal(0.2, 0.1, size=n_k),
+        "adstock_alpha": rng.uniform(0.2, 0.6, size=n_c),
+        "sat_lam": np.abs(rng.normal(1.5, 0.2, size=n_c)) + 0.5,
+        "season_beta": rng.normal(0.0, 0.7, size=2 * config.fourier_order),
+        "trend_beta": np.asarray(rng.normal(0.0, 0.3)),
+    }
 
     mu = _eval_mu(model, values)
     idata = _const_idata(panels, config, values)

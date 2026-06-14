@@ -25,7 +25,13 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from .forward import AdstockKind, SaturationKind, transform_media
+from .forward import (
+    AdstockKind,
+    SaturationKind,
+    fourier_basis,
+    transform_media,
+    trend_basis,
+)
 from .model import MMMConfig
 
 __all__ = ["predict_outcome"]
@@ -98,6 +104,19 @@ def predict_outcome(idata: Any, frame: pd.DataFrame, config: MMMConfig) -> NDArr
         control_mean = _constant(idata, "control_mean")
         control_std = _constant(idata, "control_std")
 
+    # Shared seasonal/trend baseline (PLAN §3): rebuild the identical deterministic
+    # basis from the persisted training anchors so out-of-sample mu matches.
+    use_season = config.seasonality_period is not None
+    use_trend = config.include_trend
+    season_beta = trend_beta = time_origin = time_center = None
+    if use_season or use_trend:
+        time_origin = float(np.asarray(_constant(idata, "time_origin").to_numpy()).ravel()[0])
+        time_center = float(np.asarray(_constant(idata, "time_center").to_numpy()).ravel()[0])
+    if use_season:
+        season_beta = np.asarray(_posterior_mean(idata, "season_beta").to_numpy(), dtype=np.float64)
+    if use_trend:
+        trend_beta = float(_posterior_mean(idata, "trend_beta"))
+
     work = frame.reset_index(drop=True).copy()
     work[config.date_col] = pd.to_datetime(work[config.date_col])
     pred = np.empty(len(work), dtype=np.float64)
@@ -133,6 +152,19 @@ def predict_outcome(idata: Any, frame: pd.DataFrame, config: MMMConfig) -> NDArr
             z = sub[control].to_numpy(dtype=np.float64) - float(control_mean.sel(control=control))
             z = z / (std if std != 0.0 else 1.0)
             mu = mu + float(gamma.sel(control=control)) * z
+
+        if use_season or use_trend:
+            days = (sub[config.date_col] - pd.Timestamp(0)).dt.days.to_numpy(dtype=np.float64)
+            t = (days - cast(float, time_origin)) / 7.0
+            if use_season:
+                basis = fourier_basis(
+                    t, period=cast(int, config.seasonality_period), order=config.fourier_order
+                )
+                mu = mu + basis @ cast(NDArray[np.float64], season_beta)
+            if use_trend:
+                mu = mu + cast(float, trend_beta) * trend_basis(
+                    t, time_center=cast(float, time_center)
+                )
 
         pred[rows] = mu
 
