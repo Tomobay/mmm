@@ -31,11 +31,16 @@ mmm/
 │   ├── adstock.py     # Adstock 変換（実装済み・テスト済み）
 │   ├── saturation.py  # Saturation 変換（実装済み・テスト済み）
 │   ├── model.py       # 階層ベイズモデル（PyMC）
-│   └── optimize.py    # 予算最適化（ROI / 限界 ROI）
+│   ├── optimize.py    # 予算最適化（ROI / 限界 ROI）
+│   └── pipeline.py    # 学習→最適化→成果物保存の運用エントリ
+├── scripts/
+│   ├── run_demo.py        # 合成データで pipeline を一気通貫実行（Docker/CI 用）
+│   ├── e2e_synthetic.py   # E2E 検証レポート
+│   └── funnel_diagnostic.py # 収束病理（funnel）の所在診断
 ├── tests/             # ユニットテスト
 ├── notebooks/         # EDA / モデル診断 / 最適化の可視化
 ├── data/              # raw / processed（実データは git 管理しない）
-├── .github/workflows/ # CI（ruff / mypy / bandit / pytest）
+├── .github/workflows/ # CI + 定期再学習（retrain）
 ├── Dockerfile
 └── pyproject.toml
 ```
@@ -62,8 +67,37 @@ bandit -r src -ll
 
 ```bash
 docker build -t mmm .
-docker run --rm mmm
+docker run --rm -v "$PWD/artifacts:/app/artifacts" mmm   # 合成データで学習→最適化→成果物出力
 ```
+
+---
+
+## 運用（学習〜最適化の再現実行）
+
+`mmm.pipeline.run_pipeline` が `学習 → 事後予測チェック → 予算最適化` を一括実行し、
+`save_artifacts` で成果物を保存する。
+
+```bash
+python scripts/run_demo.py --outdir artifacts          # 既定 20 地域
+python scripts/run_demo.py --quick --outdir artifacts   # 高速スモーク
+```
+
+**成果物**（`--outdir` 配下）:
+
+| ファイル | 内容 |
+|---|---|
+| `inference.nc` | 事後分布（InferenceData / NetCDF）— 真実の源 |
+| `report.json` | 収束・PPC・予算配分の機械可読サマリ |
+| `report.md` | 同内容の人間可読サマリ |
+
+**定期再学習**: `.github/workflows/retrain.yml` が毎週月曜（cron）と手動実行
+（`workflow_dispatch`）で pipeline を回し、artifacts をアップロードする。
+実データ運用時は `scripts/run_demo.py` のデータ生成部を自前のローダに差し替える。
+
+> **収束に関する注意**（PLAN §8）: 多地域階層では Hill 飽和の
+> `beta × slope × kappa` が1曲線を過剰パラメータ化し NUTS が発散する。
+> `saturation_kind="logistic"`（形状1パラメータ）にすると尾根が解消し、
+> 部分プーリングのまま 47 地域で発散ゼロ・R-hat<1.1 を達成できる。
 
 ---
 
