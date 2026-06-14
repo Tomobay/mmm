@@ -24,10 +24,28 @@ from __future__ import annotations
 
 __version__ = "0.2.0"
 
-from mmm import adstock, eda, forward, model, optimize, pipeline, predict, preprocess, saturation
+from mmm import (
+    adstock,
+    eda,
+    forward,
+    model,
+    optimize,
+    pipeline,
+    predict,
+    preprocess,
+    saturation,
+    synthetic,
+)
 from mmm.api import MMM
 from mmm.model import MMMConfig
 from mmm.preprocess import WeeklyConfig
+from mmm.synthetic import (
+    HierarchyLevelConfig,
+    SyntheticMMMConfig,
+    generate_dummy_mmm,
+    generate_hierarchical_mmm_data,
+    save_synthetic_artifacts,
+)
 from mmm.transformers import (
     FIRAdstock,
     GeometricAdstock,
@@ -61,5 +79,11 @@ __all__ = [
     "optimize",
     "predict",
     "pipeline",
+    "synthetic",
+    "HierarchyLevelConfig",
+    "SyntheticMMMConfig",
+    "generate_hierarchical_mmm_data",
+    "generate_dummy_mmm",
+    "save_synthetic_artifacts",
     "__version__",
 ]

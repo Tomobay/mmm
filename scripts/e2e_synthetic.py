@@ -31,7 +31,6 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -48,115 +47,7 @@ from mmm.model import (  # noqa: E402
 )
 from mmm.optimize import BudgetConstraint, optimize_budget  # noqa: E402
 from mmm.preprocess import WeeklyConfig, build_model_frame, impute, to_weekly  # noqa: E402
-
-
-@dataclass(frozen=True)
-class Synth:
-    """Synthetic dataset plus the ground truth needed for the recovery checks."""
-
-    raw: pd.DataFrame
-    spend_cols: list[str]
-    true_channel_share: np.ndarray  # (C,) mean media contribution share per channel
-    true_decay: np.ndarray  # (C,) global geometric decay
-    n_regions: int
-    n_channels: int
-
-
-def generate_dummy_mmm(
-    weeks: int = 104,
-    n_regions: int = 47,
-    n_channels: int = 6,
-    *,
-    seed: int = 123,
-    baseline_level: float = 5.0,
-    seasonal_amp: float = 0.5,
-    noise_sigma: float = 0.3,
-) -> Synth:
-    """Generate a hierarchical MMM panel with carryover + Hill saturation.
-
-    Returns a long ``(region, date)`` frame with ``spend_ch_i``, a ``seasonal``
-    control, and ``sales`` — plus the ground-truth channel importance shares used
-    for the identifiability check.
-
-    Scale note: the outcome is kept at O(1)-O(10) (baseline ~5) so it matches the
-    model's coefficient priors (``beta_mu ~ N(0, ~1)``, ``gamma ~ N(0, 1)`` on
-    standardized regressors, saturation output in ``[0, 1)``). The literal spec's
-    absolute magnitudes (baseline ~1000) are arbitrary level shifts that the
-    intercept absorbs, but their *amplitudes* (~100-190) exceed what those priors
-    can represent, which underfits and breaks sampling — so we rescale while
-    preserving every structural feature (104w / 47r / 6ch / lag-4 / Hill / hierarchy).
-    """
-    rng = np.random.default_rng(seed)
-    start = pd.Timestamp("2020-01-06")  # a Monday
-    dates = pd.date_range(start, periods=weeks, freq="W-MON")
-
-    # Global (pooled) channel parameters.
-    global_beta = rng.uniform(0.5, 2.0, size=n_channels)
-    global_decay = rng.uniform(0.2, 0.6, size=n_channels)  # geometric carryover
-    hill_a = rng.uniform(1.0, 2.5, size=n_channels)  # per-channel max saturated effect
-    hill_b = rng.uniform(50.0, 200.0, size=n_channels)
-    hill_n = rng.uniform(1.0, 2.0, size=n_channels)
-
-    week_idx = np.arange(weeks)
-    seasonal = seasonal_amp * np.sin(2.0 * np.pi * week_idx / 52.0)  # annual seasonality
-
-    frames: list[pd.DataFrame] = []
-    contrib_accum = np.zeros(n_channels)  # for the true importance share
-    for r in range(n_regions):
-        # Region-level shifts -> partial pooling target.
-        beta_r = global_beta * (1.0 + rng.normal(0.0, 0.1, size=n_channels))
-        decay_r = np.clip(global_decay + rng.normal(0.0, 0.05, size=n_channels), 0.05, 0.9)
-        baseline = baseline_level + rng.normal(0.0, 0.1 * baseline_level)
-
-        # Channel spends: random walk + occasional campaign spikes.
-        spends = np.zeros((weeks, n_channels))
-        for m in range(n_channels):
-            s = 100.0 + rng.normal(0.0, 10.0)
-            for t in range(weeks):
-                s = max(0.0, s + rng.normal(0.0, 20.0))
-                if rng.random() < 0.05:
-                    s += rng.uniform(200.0, 800.0)
-                spends[t, m] = s
-
-        # Geometric (Koyck) adstock.
-        adstock = np.zeros_like(spends)
-        for m in range(n_channels):
-            d = decay_r[m]
-            for t in range(weeks):
-                adstock[t, m] = spends[t, m] + (d * adstock[t - 1, m] if t > 0 else 0.0)
-
-        # Hill saturation: a * x^n / (x^n + b^n).
-        sat = np.zeros_like(adstock)
-        for m in range(n_channels):
-            x = adstock[:, m]
-            sat[:, m] = hill_a[m] * x**hill_n[m] / (x**hill_n[m] + hill_b[m] ** hill_n[m])
-
-        channel_contrib = beta_r * sat  # (W, C)
-        contrib_accum += channel_contrib.mean(axis=0)
-        sales = (
-            baseline
-            + seasonal
-            + channel_contrib.sum(axis=1)
-            + rng.normal(0.0, noise_sigma, size=weeks)
-        )
-
-        block = {"date": dates, "region": f"region_{r}", "seasonal": seasonal, "sales": sales}
-        for m in range(n_channels):
-            block[f"spend_ch_{m + 1}"] = spends[:, m]
-        frames.append(pd.DataFrame(block))
-
-    raw = pd.concat(frames, ignore_index=True)
-    spend_cols = [f"spend_ch_{m + 1}" for m in range(n_channels)]
-    mean_contrib = contrib_accum / n_regions
-    true_share = mean_contrib / mean_contrib.sum()
-    return Synth(
-        raw=raw.sort_values(["region", "date"], ignore_index=True),
-        spend_cols=spend_cols,
-        true_channel_share=true_share,
-        true_decay=global_decay,
-        n_regions=n_regions,
-        n_channels=n_channels,
-    )
+from mmm.synthetic import generate_dummy_mmm  # noqa: E402
 
 
 def _spearman(a: np.ndarray, b: np.ndarray) -> float:
@@ -243,8 +134,10 @@ def main() -> int:
     print(f"weeks={raw['date'].nunique()}  date range {raw['date'].min().date()} .. "
           f"{raw['date'].max().date()}")
     print("true channel importance share (ground truth):")
+    adstock_col = "adstock_alpha" if args.adstock == "geometric" else "adstock_scale"
+    adstock_mean = synth.true_params.groupby("channel")[adstock_col].mean()
     for c, sh in enumerate(synth.true_channel_share):
-        print(f"  ch_{c + 1}: {sh:6.1%}   decay={synth.true_decay[c]:.2f}")
+        print(f"  ch_{c + 1}: {sh:6.1%}   {adstock_col}={adstock_mean.iloc[c]:.2f}")
 
     _banner("2. PREPROCESS  (to_weekly -> impute -> build_model_frame)")
     wcfg = WeeklyConfig(sum_cols=(*synth.spend_cols, "sales"), mean_cols=("seasonal",))

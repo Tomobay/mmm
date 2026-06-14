@@ -18,12 +18,11 @@ import sys
 
 sys.path.insert(0, "src")
 
-from e2e_synthetic import generate_dummy_mmm  # noqa: E402
-
 from mmm.eda import recommend_shrinkage, vif  # noqa: E402
 from mmm.model import MMMConfig  # noqa: E402
 from mmm.pipeline import run_pipeline, save_artifacts  # noqa: E402
 from mmm.preprocess import WeeklyConfig, build_model_frame, impute, to_weekly  # noqa: E402
+from mmm.synthetic import generate_dummy_mmm  # noqa: E402
 
 
 def main() -> int:
