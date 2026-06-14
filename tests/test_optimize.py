@@ -170,6 +170,19 @@ class TestOptimizeBudget:
         with pytest.raises(ValueError):
             optimize_budget(_idata(), BudgetConstraint(total=0.0))
 
+    def test_raises_when_solver_fails(self, monkeypatch):
+        # A failed SLSQP result must not be silently returned as an allocation.
+        import scipy.optimize as scipy_opt
+
+        class _Failed:
+            success = False
+            message = "iteration limit reached"
+            x = np.zeros(3)
+
+        monkeypatch.setattr(scipy_opt, "minimize", lambda *a, **k: _Failed())
+        with pytest.raises(RuntimeError, match="SLSQP"):
+            optimize_budget(_idata(), BudgetConstraint(total=1.2))
+
 
 class TestMediaScaleResolution:
     def test_explicit_media_scale_overrides(self):

@@ -19,6 +19,7 @@ from mmm.model import MMMConfig
 from mmm.pipeline import (
     PipelineResult,
     assemble_report,
+    is_converged,
     report_to_markdown,
     save_artifacts,
 )
@@ -34,6 +35,21 @@ def _report(*, divergences: int = 0, max_rhat: float = 1.01, allocation=None) ->
         n_samples=1000, divergences=divergences, max_rhat=max_rhat, min_ess=250.0,
         ppc=PPC, allocation=allocation, generated_at="2026-06-14T00:00:00+00:00",
     )
+
+
+class TestIsConverged:
+    def test_true_when_clean_and_low_rhat(self):
+        assert is_converged(1.01, 0.0) is True
+
+    def test_false_when_rhat_high(self):
+        assert is_converged(1.2, 0.0) is False
+
+    def test_false_when_divergent(self):
+        assert is_converged(1.01, 0.05) is False
+
+    def test_boundary_rhat_excluded(self):
+        # exactly 1.1 must NOT pass (strict bar).
+        assert is_converged(1.1, 0.0) is False
 
 
 class TestAssembleReport:
@@ -153,11 +169,26 @@ class TestRunPipeline:
                         saturation_kind="logistic", pooling="partial")
         result = run_pipeline(
             self._frame(), cfg, draws=20, tune=20, chains=1, target_accept=0.9,
-            random_seed=0, budget_total=50.0, budget_region="east", progressbar=False,
+            random_seed=0, budget_total=50.0, budget_region="east",
+            require_convergence=False, progressbar=False,
         )
         assert "convergence" in result.report
         assert result.report["data"]["n_regions"] == 2
         assert result.allocation is not None
         assert result.report["budget_allocation"] is not None
+
+    def test_withholds_budget_when_not_converged(self, tmp_path):
+        # Fail-closed: a tiny fit won't clear the bar, so no allocation is emitted.
+        from mmm.pipeline import run_pipeline
+
+        cfg = MMMConfig(outcome="sales", media=["tv", "search"], controls=["price"],
+                        saturation_kind="logistic", pooling="partial")
+        result = run_pipeline(
+            self._frame(), cfg, draws=15, tune=15, chains=1, target_accept=0.9,
+            random_seed=0, budget_total=50.0, budget_region="east",
+            require_convergence=True, progressbar=False,
+        )
+        assert result.allocation is None
+        assert result.report["budget_skipped_reason"] is not None
         paths = save_artifacts(result, tmp_path)
         assert all(p.exists() for p in paths.values())

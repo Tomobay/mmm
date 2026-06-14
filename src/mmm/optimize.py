@@ -313,6 +313,11 @@ def optimize_budget(
         constraints=[{"type": "eq", "fun": lambda s: float(np.sum(s) - constraint.total)}],
         options={"maxiter": 200, "ftol": 1e-9},
     )
+    # Never return a failed/infeasible solve as if it were a valid allocation.
+    if not result.success:
+        raise RuntimeError(f"SLSQP failed to converge: {result.message}")
+    if abs(float(np.sum(result.x)) - constraint.total) > 1e-6 * max(constraint.total, 1.0):
+        raise RuntimeError("SLSQP returned an allocation that violates the budget constraint")
     spend = np.clip(result.x, [b[0] for b in bounds], [b[1] for b in bounds])
 
     rows = []

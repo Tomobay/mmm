@@ -32,11 +32,27 @@ if TYPE_CHECKING:  # avoid importing the heavy stack at module load
 
 __all__ = [
     "PipelineResult",
+    "is_converged",
     "assemble_report",
     "report_to_markdown",
     "save_artifacts",
     "run_pipeline",
 ]
+
+# PLAN §8 acceptance bar for trusting the posterior (and thus the allocation).
+_RHAT_MAX = 1.1
+_MAX_DIVERGENCE_RATE = 0.01
+
+
+def is_converged(
+    max_rhat: float,
+    divergence_rate: float,
+    *,
+    rhat_max: float = _RHAT_MAX,
+    max_divergence_rate: float = _MAX_DIVERGENCE_RATE,
+) -> bool:
+    """Whether the posterior clears the convergence bar (R-hat + divergence rate)."""
+    return bool(max_rhat < rhat_max and divergence_rate < max_divergence_rate)
 
 # Hyper-parameters whose convergence we summarize (the big deterministics — mu,
 # intercept, beta — are skipped so the diagnostic stays cheap at many regions).
@@ -68,12 +84,15 @@ def assemble_report(
     min_ess: float,
     ppc: dict,
     allocation: pd.DataFrame | None,
+    budget_skipped_reason: str | None = None,
     generated_at: str | None = None,
 ) -> dict:
     """Build a structured, JSON-serializable run report (no PyMC needed).
 
     ``converged`` flags the PLAN §8 acceptance bar (R-hat < 1.1 and a low
-    divergence rate); it does not gate the run, it records the verdict.
+    divergence rate). ``budget_skipped_reason`` records why no allocation was
+    produced (e.g. the posterior failed the bar), so a ``null`` allocation is
+    never ambiguous between "not requested" and "withheld".
     """
     div_rate = divergences / n_samples if n_samples else float("nan")
     report = {
@@ -86,12 +105,13 @@ def assemble_report(
             "divergence_rate": div_rate,
             "max_rhat": max_rhat,
             "min_ess_bulk": min_ess,
-            "converged": bool(max_rhat < 1.1 and div_rate < 0.01),
+            "converged": is_converged(max_rhat, div_rate),
         },
         "posterior_predictive": ppc,
         "budget_allocation": (
             allocation.to_dict(orient="records") if allocation is not None else None
         ),
+        "budget_skipped_reason": budget_skipped_reason,
     }
     return report
 
@@ -165,6 +185,7 @@ def run_pipeline(
     random_seed: int | None = None,
     budget_total: float | None = None,
     budget_region: str | None = None,
+    require_convergence: bool = True,
     progressbar: bool = False,
 ) -> PipelineResult:
     """Fit, run a posterior-predictive check, and optionally optimize budget.
@@ -172,6 +193,11 @@ def run_pipeline(
     ``frame`` must already be a balanced, NaN-free model frame (run
     ``preprocess.build_model_frame`` first). Returns a :class:`PipelineResult`;
     persist it with :func:`save_artifacts`.
+
+    Fail-closed: when ``budget_total`` is set but the posterior misses the
+    convergence bar, budget optimization is withheld (a misleading allocation
+    from an untrustworthy posterior is worse than none). Set
+    ``require_convergence=False`` to force it anyway (e.g. smoke tests).
     """
     from typing import Any, cast
 
@@ -203,10 +229,18 @@ def run_pipeline(
     ppc = posterior_predictive_check(idata)
 
     allocation = None
+    budget_skipped_reason = None
     if budget_total is not None:
-        allocation = optimize_budget(
-            idata, BudgetConstraint(total=budget_total), region=budget_region
-        )
+        div_rate = divergences / n_samples if n_samples else float("nan")
+        if require_convergence and not is_converged(max_rhat, div_rate):
+            budget_skipped_reason = (
+                f"posterior failed convergence bar (max_rhat={max_rhat:.3f}, "
+                f"divergence_rate={div_rate:.3f}); allocation withheld"
+            )
+        else:
+            allocation = optimize_budget(
+                idata, BudgetConstraint(total=budget_total), region=budget_region
+            )
 
     report = assemble_report(
         config=config,
@@ -219,5 +253,6 @@ def run_pipeline(
         min_ess=min_ess,
         ppc=ppc,
         allocation=allocation,
+        budget_skipped_reason=budget_skipped_reason,
     )
     return PipelineResult(idata=idata, report=report, allocation=allocation)
