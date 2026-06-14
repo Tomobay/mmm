@@ -22,6 +22,8 @@ def _idata(
     channels: tuple[str, ...] = ("tv", "digital"),
     controls: tuple[str, ...] = ("price",),
     media_scale: float = 1.0,
+    adstock_kind: str = "geometric",
+    saturation_kind: str = "logistic",
     seed: int = 0,
 ) -> az.InferenceData:
     rng = np.random.default_rng(seed)
@@ -31,15 +33,27 @@ def _idata(
     posterior: dict[str, np.ndarray] = {
         "intercept": rng.normal(2.0, 0.1, size=(chains, draws, n_r)),
         "beta": np.abs(rng.normal(1.0, 0.1, size=(chains, draws, n_r, n_c))) + 0.5,
-        "adstock_alpha": rng.uniform(0.2, 0.6, size=(chains, draws, n_c)),
-        "sat_lam": np.abs(rng.normal(1.5, 0.1, size=(chains, draws, n_c))) + 0.5,
     }
     dims: dict[str, list[str]] = {
         "intercept": ["region"],
         "beta": ["region", "channel"],
-        "adstock_alpha": ["channel"],
-        "sat_lam": ["channel"],
     }
+    if adstock_kind == "geometric":
+        posterior["adstock_alpha"] = rng.uniform(0.2, 0.6, size=(chains, draws, n_c))
+        dims["adstock_alpha"] = ["channel"]
+    else:
+        posterior["adstock_lam"] = np.abs(rng.normal(2.0, 0.1, size=(chains, draws, n_c))) + 0.5
+        posterior["adstock_k"] = np.abs(rng.normal(1.5, 0.1, size=(chains, draws, n_c))) + 0.5
+        dims["adstock_lam"] = ["channel"]
+        dims["adstock_k"] = ["channel"]
+    if saturation_kind == "logistic":
+        posterior["sat_lam"] = np.abs(rng.normal(1.5, 0.1, size=(chains, draws, n_c))) + 0.5
+        dims["sat_lam"] = ["channel"]
+    else:
+        posterior["hill_slope"] = np.abs(rng.normal(1.0, 0.1, size=(chains, draws, n_c))) + 0.5
+        posterior["hill_kappa"] = np.abs(rng.normal(0.5, 0.1, size=(chains, draws, n_c))) + 0.3
+        dims["hill_slope"] = ["channel"]
+        dims["hill_kappa"] = ["channel"]
     constant_data: dict[str, np.ndarray] = {"media_scale": np.full(n_c, media_scale)}
     dims["media_scale"] = ["channel"]
     if controls:
@@ -157,33 +171,17 @@ class TestPredictValidation:
         with pytest.raises(ValueError, match="missing required column"):
             predict_outcome(_idata(), frame, _config())
 
-    def test_weibull_not_supported(self):
-        with pytest.raises(NotImplementedError, match="geometric"):
-            predict_outcome(_idata(), _frame(), _config(adstock_kind="weibull"))
+    def test_weibull_supported(self):
+        pred = predict_outcome(
+            _idata(adstock_kind="weibull"),
+            _frame(),
+            _config(adstock_kind="weibull"),
+        )
+        assert pred.shape == (len(_frame()),)
+        assert np.all(np.isfinite(pred))
 
     def test_hill_saturation_supported(self):
-        # Build a hill posterior and confirm the forward pass runs and is finite.
-        rng = np.random.default_rng(3)
-        chains, draws, n_r, n_c = 2, 30, 2, 2
-        idata = az.from_dict(
-            posterior={
-                "intercept": rng.normal(2.0, 0.1, size=(chains, draws, n_r)),
-                "beta": np.abs(rng.normal(1.0, 0.1, size=(chains, draws, n_r, n_c))) + 0.5,
-                "adstock_alpha": rng.uniform(0.2, 0.6, size=(chains, draws, n_c)),
-                "hill_slope": np.abs(rng.normal(1.0, 0.1, size=(chains, draws, n_c))) + 0.5,
-                "hill_kappa": np.abs(rng.normal(0.5, 0.1, size=(chains, draws, n_c))) + 0.3,
-            },
-            constant_data={"media_scale": np.ones(n_c)},
-            coords={"region": ["a", "b"], "channel": ["tv", "digital"]},
-            dims={
-                "intercept": ["region"],
-                "beta": ["region", "channel"],
-                "adstock_alpha": ["channel"],
-                "hill_slope": ["channel"],
-                "hill_kappa": ["channel"],
-                "media_scale": ["channel"],
-            },
-        )
+        idata = _idata(saturation_kind="hill")
         frame = _frame(controls=())
         pred = predict_outcome(idata, frame, _config(controls=(), saturation_kind="hill"))
         assert pred.shape == (len(frame),)

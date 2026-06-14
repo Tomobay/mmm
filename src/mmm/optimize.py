@@ -33,6 +33,8 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
+from .forward import steady_state_media_response
+
 __all__ = ["BudgetConstraint", "response_curve", "marginal_roi", "optimize_budget"]
 
 
@@ -57,27 +59,15 @@ class _ChannelResponse:
 
     def contribution(self, spend: NDArray[np.float64]) -> NDArray[np.float64]:
         """Per-draw contribution(s); ``spend`` shape ``(G,)`` -> ``(G, S)``."""
-        x = spend[:, None] / self.scale
-        return self.beta * _saturate(x, self.kind, self.params)
-
-
-def _saturate(
-    x: NDArray[np.float64], kind: str, params: dict[str, NDArray[np.float64]]
-) -> NDArray[np.float64]:
-    """Vectorized saturation over posterior draws.
-
-    Mirrors :mod:`mmm.saturation` / ``pymc_marketing`` (logistic, Hill) but
-    broadcasts ``x`` of shape ``(..., 1)`` against per-draw params of shape
-    ``(S,)`` to yield ``(..., S)``.
-    """
-    if kind == "logistic":
-        z = np.exp(-params["lam"] * x)
-        return (1.0 - z) / (1.0 + z)
-    if kind == "hill":
-        slope = params["slope"]
-        xs = np.power(x, slope)
-        return xs / (xs + np.power(params["kappa"], slope))
-    raise ValueError(f"unknown saturation kind: {kind!r}")  # pragma: no cover
+        response = steady_state_media_response(
+            spend[:, None],
+            media_scale=self.scale,
+            saturation_kind=self.kind,
+            sat_lam=self.params.get("lam"),
+            hill_slope=self.params.get("slope"),
+            hill_kappa=self.params.get("kappa"),
+        )
+        return self.beta * response
 
 
 def _flat_channel(da, channel_idx: int) -> NDArray[np.float64]:

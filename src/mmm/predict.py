@@ -1,8 +1,8 @@
 """Deterministic out-of-sample prediction from a fitted MMM posterior.
 
 This produces *point* predictions at the posterior-mean parameters using the
-pure-numpy transform layer (:mod:`mmm.adstock`, :mod:`mmm.saturation`) — no PyMC
-is needed, so it is fast and unit-testable with a synthetic ``InferenceData``.
+shared pure-numpy forward evaluator (:mod:`mmm.forward`) -- no PyMC is needed,
+so it is fast and unit-testable with a synthetic ``InferenceData``.
 Uncertainty-aware analysis (response curves, marginal ROI, allocation) lives in
 :mod:`mmm.optimize`, which propagates the full posterior.
 
@@ -25,9 +25,8 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from .adstock import geometric_adstock
+from .forward import transform_media
 from .model import MMMConfig
-from .saturation import hill_saturation, logistic_saturation
 
 __all__ = ["predict_outcome"]
 
@@ -56,16 +55,9 @@ def predict_outcome(
     the date, region, media, and control columns named in ``config``; its regions
     must be a subset of those the model was fit on.
 
-    Only geometric adstock is supported (the default and the well-characterized
-    convergent path); ``weibull`` raises :class:`NotImplementedError`.
     """
     if "posterior" not in idata.groups():
         raise ValueError("idata has no posterior group; fit the model first")
-    if config.adstock_kind != "geometric":
-        raise NotImplementedError(
-            "deterministic forward prediction supports geometric adstock only; "
-            f"got adstock_kind={config.adstock_kind!r}"
-        )
 
     needed = [config.date_col, config.region_col, *config.media, *config.controls]
     missing = [c for c in needed if c not in frame.columns]
@@ -76,9 +68,16 @@ def predict_outcome(
 
     intercept = _posterior_mean(idata, "intercept")
     beta = _posterior_mean(idata, "beta")
-    alpha = _posterior_mean(idata, "adstock_alpha")
     media_scale = _constant(idata, "media_scale")
 
+    alpha = adstock_shape = adstock_scale = None
+    if config.adstock_kind == "geometric":
+        alpha = _posterior_mean(idata, "adstock_alpha")
+    else:
+        adstock_scale = _posterior_mean(idata, "adstock_lam")
+        adstock_shape = _posterior_mean(idata, "adstock_k")
+
+    sat_lam = hill_slope = hill_kappa = None
     if config.saturation_kind == "logistic":
         sat_lam = _posterior_mean(idata, "sat_lam")
     else:
@@ -104,21 +103,46 @@ def predict_outcome(
         rows = sub.index.to_numpy()
 
         mu = np.full(len(sub), float(intercept.sel(region=r)), dtype=np.float64)
-        for channel in config.media:
-            scale = float(media_scale.sel(channel=channel))
-            x = sub[channel].to_numpy(dtype=np.float64) / scale
-            carry = geometric_adstock(
-                x, alpha=float(alpha.sel(channel=channel)), l_max=l_max, normalize=True
-            )
-            if config.saturation_kind == "logistic":
-                resp = logistic_saturation(carry, lam=float(sat_lam.sel(channel=channel)))
-            else:
-                resp = hill_saturation(
-                    carry,
-                    half_saturation=float(hill_kappa.sel(channel=channel)),
-                    slope=float(hill_slope.sel(channel=channel)),
-                )
-            mu = mu + float(beta.sel(region=r, channel=channel)) * resp
+        transformed = transform_media(
+            sub[config.media].to_numpy(dtype=np.float64),
+            media_scale=np.asarray(media_scale.sel(channel=config.media).to_numpy(), dtype=np.float64),
+            adstock_kind=config.adstock_kind,
+            saturation_kind=config.saturation_kind,
+            l_max=l_max,
+            adstock_alpha=(
+                None
+                if alpha is None
+                else np.asarray(alpha.sel(channel=config.media).to_numpy(), dtype=np.float64)
+            ),
+            adstock_shape=(
+                None
+                if adstock_shape is None
+                else np.asarray(adstock_shape.sel(channel=config.media).to_numpy(), dtype=np.float64)
+            ),
+            adstock_scale=(
+                None
+                if adstock_scale is None
+                else np.asarray(adstock_scale.sel(channel=config.media).to_numpy(), dtype=np.float64)
+            ),
+            sat_lam=(
+                None
+                if sat_lam is None
+                else np.asarray(sat_lam.sel(channel=config.media).to_numpy(), dtype=np.float64)
+            ),
+            hill_slope=(
+                None
+                if hill_slope is None
+                else np.asarray(hill_slope.sel(channel=config.media).to_numpy(), dtype=np.float64)
+            ),
+            hill_kappa=(
+                None
+                if hill_kappa is None
+                else np.asarray(hill_kappa.sel(channel=config.media).to_numpy(), dtype=np.float64)
+            ),
+        )
+        mu = mu + transformed @ np.asarray(
+            beta.sel(region=r, channel=config.media).to_numpy(), dtype=np.float64
+        )
 
         for control in controls:
             std = float(control_std.sel(control=control))

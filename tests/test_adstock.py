@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pytest
 
@@ -66,6 +68,16 @@ class TestWeibullAdstock:
     def test_invalid_params_raise(self, shape, scale):
         with pytest.raises(ValueError):
             weibull_adstock(np.ones(5), shape=shape, scale=scale)
+
+    @pytest.mark.pymc
+    def test_matches_pymc_marketing_pdf_variant(self):
+        os.environ.setdefault("PYTENSOR_FLAGS", "compiledir=/tmp/pytensor-test")
+        from pymc_marketing.mmm.transformers import weibull_adstock as pm_weibull
+
+        x = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=float)
+        got = weibull_adstock(x, shape=1.8, scale=3.0, l_max=8, normalize=True)
+        ref = pm_weibull(x, lam=3.0, k=1.8, l_max=8, normalize=True).eval()
+        np.testing.assert_allclose(got, ref, rtol=1e-6, atol=1e-8)
 
 
 class TestFirAdstock:

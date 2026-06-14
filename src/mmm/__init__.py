@@ -24,7 +24,7 @@ from __future__ import annotations
 
 __version__ = "0.2.0"
 
-from mmm import adstock, eda, model, optimize, pipeline, predict, preprocess, saturation
+from mmm import adstock, eda, forward, model, optimize, pipeline, predict, preprocess, saturation
 from mmm.api import MMM
 from mmm.model import MMMConfig
 from mmm.preprocess import WeeklyConfig
@@ -56,6 +56,7 @@ __all__ = [
     "saturation",
     "preprocess",
     "eda",
+    "forward",
     "model",
     "optimize",
     "predict",

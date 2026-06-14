@@ -83,12 +83,12 @@ def weibull_adstock(
     l_max: int = 8,
     normalize: bool = True,
 ) -> NDArray[np.float64]:
-    """Weibull-PDF adstock, allowing a delayed (humped) carryover peak.
+    """Weibull-PDF adstock matching ``pymc_marketing``'s default PDF variant.
 
-    Unlike geometric decay, the Weibull form can place the maximum effect a
-    few periods *after* the spend, which matches brand / awareness media.
-
-    weight[k] proportional to Weibull pdf at (k + 1).
+    The library model path rescales the raw Weibull pdf weights with a min-max
+    normalization before the optional sum-to-one normalization. Keeping the
+    pure-numpy implementation numerically aligned with that behavior is
+    required for model/predict parity.
     """
     if shape <= 0 or scale <= 0:
         raise ValueError("shape and scale must be > 0")
@@ -96,8 +96,11 @@ def weibull_adstock(
         raise ValueError(f"l_max must be >= 1, got {l_max}")
     x = _as_1d_float(x)
     k = np.arange(1, l_max + 1, dtype=np.float64)
-    # Weibull pdf (unnormalized constant dropped, normalization handled below).
     weights = (shape / scale) * (k / scale) ** (shape - 1.0) * np.exp(-((k / scale) ** shape))
+    w_min = weights.min()
+    w_max = weights.max()
+    if w_max > w_min:
+        weights = (weights - w_min) / (w_max - w_min)
     if normalize:
         total = weights.sum()
         if total > 0:
