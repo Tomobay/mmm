@@ -186,3 +186,63 @@ class TestPredictValidation:
         pred = predict_outcome(idata, frame, _config(controls=(), saturation_kind="hill"))
         assert pred.shape == (len(frame),)
         assert np.all(np.isfinite(pred))
+
+    def test_adstock_kind_mismatch_raises(self):
+        # Posterior was fit geometric (has adstock_alpha); predicting with a
+        # weibull config would silently apply the wrong transform.
+        with pytest.raises(ValueError, match="adstock_kind"):
+            predict_outcome(_idata(), _frame(), _config(adstock_kind="weibull"))
+
+
+def _seasonal_idata(
+    *,
+    channels: tuple[str, ...] = ("tv", "digital"),
+    fourier_order: int = 2,
+    include_trend: bool = True,
+    seed: int = 0,
+) -> az.InferenceData:
+    """Synthetic idata carrying a seasonal/trend baseline + its time anchors."""
+    base = _idata(channels=channels, controls=(), seed=seed)
+    rng = np.random.default_rng(seed + 5)
+    extra: dict[str, np.ndarray] = {
+        "season_beta": rng.normal(0.0, 0.5, size=(2, 40, 2 * fourier_order)),
+    }
+    dims = {"season_beta": ["fourier"]}
+    constant_data = {"time_origin": np.asarray(0.0), "time_center": np.asarray(4.5)}
+    if include_trend:
+        extra["trend_beta"] = rng.normal(0.0, 0.2, size=(2, 40))
+        dims["trend_beta"] = []
+    seasonal = az.from_dict(
+        posterior=extra,
+        constant_data=constant_data,
+        coords={"fourier": [f"f{i}" for i in range(2 * fourier_order)]},
+        dims=dims,
+    )
+    base.posterior = base.posterior.assign(seasonal.posterior)
+    base.constant_data = base.constant_data.assign(seasonal.constant_data)
+    return base
+
+
+class TestPredictBaselineGuards:
+    def test_seasonal_config_mismatch_raises(self):
+        # Posterior carries season_beta but config disables seasonality.
+        idata = _seasonal_idata(include_trend=False)
+        with pytest.raises(ValueError, match="seasonal baseline"):
+            predict_outcome(idata, _frame(controls=()), _config(controls=()))
+
+    def test_trend_config_mismatch_raises(self):
+        idata = _seasonal_idata(include_trend=True)
+        cfg = _config(controls=(), seasonality_period=52, fourier_order=2, include_trend=False)
+        with pytest.raises(ValueError, match="trend baseline"):
+            predict_outcome(idata, _frame(controls=()), cfg)
+
+    def test_irregular_week_cadence_raises(self):
+        idata = _seasonal_idata(include_trend=True)
+        cfg = _config(controls=(), seasonality_period=52, fourier_order=2, include_trend=True)
+        frame = _frame(controls=(), n_weeks=6)
+        # Drop a middle week to create a gap for region "a".
+        gapped = frame.drop(
+            frame[(frame["region"] == "a") & (frame["date"] == frame["date"].unique()[2])].index
+        )
+        with pytest.raises(ValueError, match="irregular weekly cadence"):
+            predict_outcome(idata, gapped, cfg)

@@ -156,14 +156,23 @@ def test_predict_matches_build_model_mu(adstock_kind: str, saturation_kind: str)
     np.testing.assert_allclose(pred, expected, rtol=1e-6, atol=1e-8)
 
 
-def test_predict_reproduces_seasonal_trend_baseline() -> None:
+@pytest.mark.parametrize(
+    ("adstock_kind", "saturation_kind"),
+    [("geometric", "logistic"), ("weibull", "hill")],
+)
+def test_predict_reproduces_seasonal_trend_baseline(
+    adstock_kind: str, saturation_kind: str
+) -> None:
     """PLAN §3 parity: predict rebuilds the exact seasonal + trend basis from the
-    persisted anchors, so its mu matches build_model's symbolic mu."""
+    persisted anchors (across adstock/saturation families), so its mu matches
+    build_model's symbolic mu."""
     frame = _frame()
     config = MMMConfig(
         outcome="sales",
         media=["tv", "search"],
         controls=["price"],
+        adstock_kind=adstock_kind,
+        saturation_kind=saturation_kind,
         seasonality_period=52,
         fourier_order=3,
         include_trend=True,
@@ -177,11 +186,19 @@ def test_predict_reproduces_seasonal_trend_baseline() -> None:
         "intercept": rng.normal(5.0, 0.3, size=n_r),
         "beta": np.abs(rng.normal(1.0, 0.2, size=(n_r, n_c))) + 0.3,
         "gamma": rng.normal(0.2, 0.1, size=n_k),
-        "adstock_alpha": rng.uniform(0.2, 0.6, size=n_c),
-        "sat_lam": np.abs(rng.normal(1.5, 0.2, size=n_c)) + 0.5,
         "season_beta": rng.normal(0.0, 0.7, size=2 * config.fourier_order),
         "trend_beta": np.asarray(rng.normal(0.0, 0.3)),
     }
+    if adstock_kind == "geometric":
+        values["adstock_alpha"] = rng.uniform(0.2, 0.6, size=n_c)
+    else:
+        values["adstock_lam"] = np.abs(rng.normal(2.0, 0.2, size=n_c)) + 0.5
+        values["adstock_k"] = np.abs(rng.normal(1.5, 0.2, size=n_c)) + 0.5
+    if saturation_kind == "logistic":
+        values["sat_lam"] = np.abs(rng.normal(1.5, 0.2, size=n_c)) + 0.5
+    else:
+        values["hill_slope"] = np.abs(rng.normal(1.2, 0.2, size=n_c)) + 0.5
+        values["hill_kappa"] = np.abs(rng.normal(0.6, 0.1, size=n_c)) + 0.3
 
     mu = _eval_mu(model, values)
     idata = _const_idata(panels, config, values)

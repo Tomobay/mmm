@@ -428,7 +428,13 @@ def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
         # constant so these add an all-region-shared seasonal/trend signal to mu.
         y_sd = float(p.y.std()) + 1e-6
         if season_design is not None:
-            season_beta = pm.Normal("season_beta", 0.0, y_sd, dims="fourier")
+            # Harmonic-decay scale (1/k on the k-th sin/cos pair): the fundamental
+            # keeps the outcome-SD scale while higher harmonics are shrunk, which
+            # curbs over-flexible seasonality competing with the media terms. Kept
+            # as a *fixed* per-coefficient scale (not a hierarchy) to avoid adding
+            # a funnel.
+            harmonic_scale = 1.0 / np.repeat(np.arange(1, config.fourier_order + 1, dtype=float), 2)
+            season_beta = pm.Normal("season_beta", 0.0, y_sd * harmonic_scale, dims="fourier")
             mu = mu + pt.dot(pt.constant(season_design), season_beta)[:, None]
         if config.include_trend:
             centered = trend_basis(p.week_index, time_center=time_center)

@@ -62,6 +62,43 @@ def _constant(idata: Any, name: str) -> Any:
     return idata.constant_data[name]
 
 
+def _check_forward_spec(idata: Any, config: MMMConfig) -> None:
+    """Fail fast when ``config`` disagrees with the fitted posterior's forward spec.
+
+    ``predict`` reconstructs the forward pass from ``config``; if a *different*
+    config is passed than the one fit, terms present in the posterior would be
+    silently dropped (or the wrong transform applied). We catch the reverse
+    mismatch ``_posterior_mean`` cannot — a parameter the posterior carries but
+    ``config`` does not request — so a stale/mismatched config errors instead of
+    quietly mispredicting.
+    """
+    post = idata.posterior
+
+    def has(name: str) -> bool:
+        return name in post.data_vars
+
+    if has("adstock_alpha") and config.adstock_kind != "geometric":
+        raise ValueError("posterior was fit with geometric adstock; config.adstock_kind differs")
+    if has("adstock_lam") and config.adstock_kind != "weibull":
+        raise ValueError("posterior was fit with weibull adstock; config.adstock_kind differs")
+    if has("sat_lam") and config.saturation_kind != "logistic":
+        raise ValueError(
+            "posterior was fit with logistic saturation; config.saturation_kind differs"
+        )
+    if has("hill_slope") and config.saturation_kind != "hill":
+        raise ValueError("posterior was fit with hill saturation; config.saturation_kind differs")
+    if has("season_beta") and config.seasonality_period is None:
+        raise ValueError(
+            "posterior carries a seasonal baseline (season_beta) but "
+            "config.seasonality_period is None; pass the training config"
+        )
+    if has("trend_beta") and not config.include_trend:
+        raise ValueError(
+            "posterior carries a trend baseline (trend_beta) but config.include_trend "
+            "is False; pass the training config"
+        )
+
+
 def predict_outcome(idata: Any, frame: pd.DataFrame, config: MMMConfig) -> NDArray[np.float64]:
     """Predict the outcome for every row of ``frame`` at posterior-mean parameters.
 
@@ -72,6 +109,7 @@ def predict_outcome(idata: Any, frame: pd.DataFrame, config: MMMConfig) -> NDArr
     """
     if "posterior" not in idata.groups():
         raise ValueError("idata has no posterior group; fit the model first")
+    _check_forward_spec(idata, config)
 
     needed = [config.date_col, config.region_col, *config.media, *config.controls]
     missing = [c for c in needed if c not in frame.columns]
@@ -155,6 +193,15 @@ def predict_outcome(idata: Any, frame: pd.DataFrame, config: MMMConfig) -> NDArr
 
         if use_season or use_trend:
             days = (sub[config.date_col] - pd.Timestamp(0)).dt.days.to_numpy(dtype=np.float64)
+            # The seasonal/trend basis is keyed on absolute weeks since the origin,
+            # while adstock convolves positionally; they only agree on a contiguous
+            # weekly cadence (the W-MON data contract). Reject gaps rather than
+            # silently mixing a date-based baseline with a position-based carryover.
+            if len(days) > 1 and not np.allclose(np.diff(days), 7.0):
+                raise ValueError(
+                    f"region {r!r} has irregular weekly cadence; seasonal/trend prediction "
+                    "requires contiguous W-MON weeks (no gaps)"
+                )
             t = (days - cast(float, time_origin)) / 7.0
             if use_season:
                 basis = fourier_basis(
