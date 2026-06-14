@@ -201,9 +201,31 @@ def main() -> int:
         "--target-accept",
         type=float,
         default=0.95,
-        help="NUTS target_accept; raise toward 0.99 to tame hierarchical-funnel divergences. "
-        "Note: at many regions (~47) this hierarchy funnels hard and still diverges; "
-        "reliable recovery is shown at smaller region counts.",
+        help="NUTS target_accept; raise toward 0.99 to tame hierarchical-funnel divergences.",
+    )
+    parser.add_argument(
+        "--pooling",
+        choices=("partial", "complete"),
+        default="partial",
+        help="beta pooling (PLAN §8). 'complete' drops the per-region funnel and is the "
+        "robust setting at ~47 regions where 'partial' diverges hard.",
+    )
+    parser.add_argument(
+        "--beta-sigma-scale",
+        type=float,
+        default=0.25,
+        help="hyper-prior scale on per-channel beta_sigma (partial pooling only); "
+        "tighten to shrink funnel depth.",
+    )
+    parser.add_argument(
+        "--saturation",
+        choices=("hill", "logistic"),
+        default="hill",
+        help="saturation family. 'logistic' has one shape param vs Hill's two, "
+        "removing the beta/slope/kappa ridge that drives divergences (PLAN §8).",
+    )
+    parser.add_argument(
+        "--adstock", choices=("geometric", "weibull"), default="geometric",
     )
     args = parser.parse_args()
 
@@ -252,16 +274,19 @@ def main() -> int:
 
     _banner(
         f"4. MODEL FIT  (NUTS draws={draws} tune={tune} chains={chains} "
-        f"target_accept={args.target_accept}) — slow part"
+        f"target_accept={args.target_accept} pooling={args.pooling} "
+        f"beta_sigma_scale={args.beta_sigma_scale}) — slow part"
     )
     cfg = MMMConfig(
         outcome="sales",
         media=synth.spend_cols,
         controls=["seasonal"],
-        adstock_kind="geometric",
-        saturation_kind="hill",
+        adstock_kind=args.adstock,
+        saturation_kind=args.saturation,
         adstock_max_lag=4,
         coef_shrinkage=shrink,
+        pooling=args.pooling,
+        beta_sigma_scale=args.beta_sigma_scale,
     )
     t_fit = time.time()
     idata = fit(
@@ -274,7 +299,10 @@ def main() -> int:
 
     import arviz as az
 
-    summ = az.summary(idata, var_names=["beta_mu", "beta_sigma", "sigma"])
+    conv_vars = ["beta_mu", "sigma"] if args.pooling == "complete" else [
+        "beta_mu", "beta_sigma", "sigma"
+    ]
+    summ = az.summary(idata, var_names=conv_vars)
     max_rhat = float(summ["r_hat"].max())
     min_ess = float(summ["ess_bulk"].min())
     print(f"convergence: max R-hat={max_rhat:.3f}  min ESS(bulk)={min_ess:.0f}")

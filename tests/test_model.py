@@ -110,6 +110,26 @@ class TestFunnelMitigation:
         names = set(model.named_vars)
         assert {"beta_z", "beta_sigma"} <= names
 
+    def test_logistic_saturation_samples_without_funnel(self):
+        # Root cause of the §8 divergences was the Hill ridge (beta x slope x
+        # kappa over-parameterize one curve), not the beta_sigma hierarchy:
+        # divergences persisted even under complete pooling with Hill, but vanish
+        # with single-parameter logistic saturation. This guards against a
+        # regression to the Hill-level (~60%) divergence rate. Uses adequate
+        # warmup so the assertion reflects geometry, not a short-tune artifact.
+        cfg = MMMConfig(
+            outcome="sales", media=["tv", "search"], controls=["price"],
+            saturation_kind="logistic", pooling="partial",
+        )
+        idata = fit(
+            _toy_frame(), cfg,
+            draws=300, tune=600, chains=2, cores=2,
+            random_seed=0, progressbar=False, target_accept=0.9,
+        )
+        n = int(idata.sample_stats["diverging"].size)
+        n_div = int(idata.sample_stats["diverging"].to_numpy().sum())
+        assert n_div / n < 0.15, f"divergence rate {n_div}/{n} too high — funnel regressed"
+
     def test_complete_pooling_beta_is_region_invariant(self):
         cfg = MMMConfig(
             outcome="sales", media=["tv", "search"], controls=["price"],
