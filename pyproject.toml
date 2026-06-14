@@ -1,0 +1,65 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mmm"
+version = "0.2.0"
+description = "Hierarchical Bayesian Marketing Mix Modeling framework"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+# Anchors numpy<2 and matplotlib<3.10 pin a coherent PyMC-ecosystem snapshot.
+# The stack is ABI/API sensitive (numpy<2, matplotlib.style.core, pytensor<3),
+# so unbounded specs resolve to mutually incompatible bleeding-edge releases.
+dependencies = [
+    "numpy>=1.26,<2",
+    "pandas>=2.1",
+    "scipy>=1.11",
+    "statsmodels>=0.14",           # VIF, CCF
+    "scikit-learn>=1.3",           # sklearn-compatible transformers / estimator API
+    "matplotlib>=3.8,<3.10",
+    "pymc>=5.15,<5.20",
+    "pymc-marketing>=0.7,<0.11",   # adstock/saturation/budget-optimization for MMM
+    "arviz>=0.18",                 # LOO-CV / WAIC / posterior predictive checks
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "bandit>=1.7",
+]
+notebook = [
+    "jupyterlab>=4.0",
+    "seaborn>=0.13",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mmm"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --cov=mmm --cov-report=term-missing"
+pythonpath = ["src"]
+markers = [
+    "pymc: tests requiring the full PyMC stack (model build / sampling, slow)",
+]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+packages = ["mmm"]
+mypy_path = "src"
+ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["mmm"]
