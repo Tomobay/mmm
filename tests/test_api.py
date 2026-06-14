@@ -89,14 +89,48 @@ class TestConstruction:
         assert mmm.config.pooling == "complete"
         assert mmm.is_fitted is False
 
-    def test_media_as_string_raises(self):
+    def test_media_as_string_raises_when_config_built(self):
+        # sklearn convention: __init__ stays pure; validation happens when the
+        # config is materialized (so clone() never raises).
+        mmm = MMM(outcome="sales", media="tv")
         with pytest.raises(ValueError, match="list of channel"):
-            MMM(outcome="sales", media="tv")
+            _ = mmm.config
 
-    def test_media_and_controls_accessors(self):
+    def test_constructor_args_stored_verbatim(self):
         mmm = MMM(outcome="sales", media=["tv"], controls=["price"])
         assert mmm.media == ["tv"]
         assert mmm.controls == ["price"]
+
+
+class TestSklearnContract:
+    def test_get_params_exposes_hyperparameters(self):
+        mmm = MMM(outcome="sales", media=["tv", "digital"], saturation_kind="hill")
+        params = mmm.get_params()
+        assert params["outcome"] == "sales"
+        assert params["media"] == ["tv", "digital"]
+        assert params["saturation_kind"] == "hill"
+
+    def test_set_params_updates_and_returns_self(self):
+        mmm = MMM(outcome="sales", media=["tv"])
+        assert mmm.set_params(pooling="complete", adstock_max_lag=8) is mmm
+        assert mmm.config.pooling == "complete"
+        assert mmm.config.adstock_max_lag == 8
+
+    def test_clone_reproduces_params(self):
+        from sklearn.base import clone
+
+        mmm = MMM(outcome="sales", media=["tv", "digital"], controls=["price"])
+        cloned = clone(mmm)
+        assert cloned.get_params() == mmm.get_params()
+        assert cloned.is_fitted is False
+
+    def test_score_returns_r2(self):
+        mmm = _fitted()
+        frame = _frame()
+        # y read from the outcome column by default; perfect prediction -> R²=1.
+        frame = frame.copy()
+        frame["sales"] = mmm.predict(frame)
+        assert mmm.score(frame) == pytest.approx(1.0, abs=1e-9)
 
 
 class TestRequiresFit:

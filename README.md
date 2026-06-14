@@ -34,11 +34,34 @@ plan = mmm.optimize_budget(total=100_000)       # 制約付き最適配分
 > `import mmm` 時点では PyMC を読み込まない（サンプリングを行うメソッド内で遅延 import）。
 > 既存の事後分布からの `predict` / `optimize_budget` は PyMC 不要で動く。
 
+### scikit-learn 互換 API
+
+`MMM` は `sklearn.base.BaseEstimator` / `RegressorMixin` を継承し、
+`get_params` / `set_params` / `score` / `sklearn.base.clone` に対応する。
+変換層（Adstock / Saturation）は `TransformerMixin` 準拠のトランスフォーマとして
+公開され、`sklearn.pipeline.Pipeline` にそのまま載る。
+
+```python
+from sklearn.pipeline import Pipeline
+from mmm import GeometricAdstock, LogisticSaturation
+
+# spend: (n_weeks, n_channels) のメディア圧。チャネル列ごとに変換。
+pressure = Pipeline([
+    ("adstock", GeometricAdstock(alpha=[0.4, 0.6], l_max=4)),  # スカラ or チャネル別配列
+    ("saturation", LogisticSaturation(lam=1.0)),
+]).fit_transform(spend)
+```
+
+トランスフォーマ: `GeometricAdstock` / `WeibullAdstock` / `FIRAdstock` /
+`HillSaturation` / `LogisticSaturation` / `LogSaturation` / `PowerSaturation`。
+
 ---
 
 ## 特徴
 
-- **変換層**（純 numpy・ユニットテスト済み）
+- **高水準ファサード `MMM`**: 学習・診断・予測・予算最適化を1オブジェクトに集約。
+  scikit-learn 互換（`get_params`/`set_params`/`score`/`clone`）
+- **変換層**（純 numpy・ユニットテスト済み・`sklearn.pipeline.Pipeline` 対応）
   - Adstock: 幾何減衰 / Weibull（遅延ピーク） / FIR（任意ラグ重み）
   - Saturation: Hill / Logistic / Log / Power
 - **階層ベイズモデル**: 地域別の部分プーリング、チャネル別ラグ最大4週、
@@ -59,6 +82,7 @@ mmm/
 │   ├── preprocess.py  # 週次集計・欠損補完・モデリングフレーム構築
 │   ├── adstock.py     # Adstock 変換（純 numpy・テスト済み）
 │   ├── saturation.py  # Saturation 変換（純 numpy・テスト済み）
+│   ├── transformers.py # 上記変換の sklearn 互換ラッパ（Pipeline 対応）
 │   ├── model.py       # 階層ベイズモデル（PyMC）
 │   ├── predict.py     # 事後平均での決定論的フォワード予測（純 numpy）
 │   ├── optimize.py    # 予算最適化（ROI / 限界 ROI）

@@ -28,12 +28,29 @@ from mmm import adstock, eda, model, optimize, pipeline, predict, preprocess, sa
 from mmm.api import MMM
 from mmm.model import MMMConfig
 from mmm.preprocess import WeeklyConfig
+from mmm.transformers import (
+    FIRAdstock,
+    GeometricAdstock,
+    HillSaturation,
+    LogisticSaturation,
+    LogSaturation,
+    PowerSaturation,
+    WeibullAdstock,
+)
 
 __all__ = [
     # high-level facade + configs
     "MMM",
     "MMMConfig",
     "WeeklyConfig",
+    # sklearn-compatible transformers (Pipeline / clone / get_params)
+    "GeometricAdstock",
+    "WeibullAdstock",
+    "FIRAdstock",
+    "HillSaturation",
+    "LogisticSaturation",
+    "LogSaturation",
+    "PowerSaturation",
     # functional modules
     "adstock",
     "saturation",

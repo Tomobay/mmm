@@ -25,8 +25,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+from sklearn.base import BaseEstimator, RegressorMixin
 
 from . import optimize as _optimize
 from . import predict as _predict
@@ -35,20 +37,25 @@ from .optimize import BudgetConstraint
 
 if TYPE_CHECKING:  # avoid importing the heavy stack at module load
     import arviz as az
-    import numpy as np
 
     from .pipeline import PipelineResult
 
 __all__ = ["MMM"]
 
 
-class MMM:
-    """A configured, optionally fitted hierarchical Bayesian marketing-mix model."""
+class MMM(BaseEstimator, RegressorMixin):
+    """A configured, optionally fitted hierarchical Bayesian marketing-mix model.
+
+    Implements the scikit-learn estimator contract — every constructor argument
+    is stored verbatim, so ``get_params`` / ``set_params`` / :func:`sklearn.base.clone`
+    work — while ``fit`` consumes a tidy model frame (not an ``(X, y)`` matrix)
+    because the panel carries the date / region structure the hierarchy needs.
+    """
 
     def __init__(
         self,
-        outcome: str,
-        media: Sequence[str],
+        outcome: str = "y",
+        media: Sequence[str] = (),
         controls: Sequence[str] = (),
         *,
         region_col: str = "region",
@@ -60,40 +67,49 @@ class MMM:
         pooling: str = "partial",
         beta_sigma_scale: float = 0.25,
     ) -> None:
-        if isinstance(media, str):
-            raise ValueError("media must be a list of channel names, not a single string")
-        if isinstance(controls, str):
-            raise ValueError("controls must be a list of control names, not a single string")
-        self.config = MMMConfig(
-            outcome=outcome,
-            media=list(media),
-            controls=list(controls),
-            region_col=region_col,
-            date_col=date_col,
-            adstock_kind=adstock_kind,
-            adstock_max_lag=adstock_max_lag,
-            saturation_kind=saturation_kind,
-            coef_shrinkage=coef_shrinkage,
-            pooling=pooling,
-            beta_sigma_scale=beta_sigma_scale,
-        )
+        # sklearn convention: no logic in __init__, just store each argument as an
+        # attribute of the same name (validation happens when the config is built).
+        self.outcome = outcome
+        self.media = media
+        self.controls = controls
+        self.region_col = region_col
+        self.date_col = date_col
+        self.adstock_kind = adstock_kind
+        self.adstock_max_lag = adstock_max_lag
+        self.saturation_kind = saturation_kind
+        self.coef_shrinkage = coef_shrinkage
+        self.pooling = pooling
+        self.beta_sigma_scale = beta_sigma_scale
         self.idata_: az.InferenceData | None = None
         self._train_frame: pd.DataFrame | None = None
 
     # -- introspection -----------------------------------------------------
 
     @property
+    def config(self) -> MMMConfig:
+        """The immutable :class:`~mmm.model.MMMConfig` built from the constructor args."""
+        if isinstance(self.media, str):
+            raise ValueError("media must be a list of channel names, not a single string")
+        if isinstance(self.controls, str):
+            raise ValueError("controls must be a list of control names, not a single string")
+        return MMMConfig(
+            outcome=self.outcome,
+            media=list(self.media),
+            controls=list(self.controls),
+            region_col=self.region_col,
+            date_col=self.date_col,
+            adstock_kind=self.adstock_kind,
+            adstock_max_lag=self.adstock_max_lag,
+            saturation_kind=self.saturation_kind,
+            coef_shrinkage=self.coef_shrinkage,
+            pooling=self.pooling,
+            beta_sigma_scale=self.beta_sigma_scale,
+        )
+
+    @property
     def is_fitted(self) -> bool:
         """Whether a posterior is available (``fit`` or ``run`` has been called)."""
         return self.idata_ is not None
-
-    @property
-    def media(self) -> list[str]:
-        return list(self.config.media)
-
-    @property
-    def controls(self) -> list[str]:
-        return list(self.config.controls)
 
     def _require_fit(self) -> az.InferenceData:
         if self.idata_ is None:
@@ -222,6 +238,20 @@ class MMM:
         if target is None:
             raise ValueError("provide a frame to predict on")
         return _predict.predict_outcome(idata, target, self.config)
+
+    def score(self, X: pd.DataFrame, y: Any = None) -> float:
+        """R² of the point prediction against the outcome (sklearn ``score`` contract).
+
+        ``y`` is optional: when omitted the outcome is read from ``X``'s
+        ``config.outcome`` column, so ``mmm.score(frame)`` works directly.
+        """
+        from sklearn.metrics import r2_score
+
+        if y is None:
+            y_true = X[self.config.outcome].to_numpy(dtype=float)
+        else:
+            y_true = np.asarray(y, dtype=float)
+        return float(r2_score(y_true, self.predict(X)))
 
     def response_curve(
         self,
