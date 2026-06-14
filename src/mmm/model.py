@@ -32,6 +32,7 @@ __all__ = ["MMMConfig", "build_model", "fit", "loo_compare", "posterior_predicti
 
 _ADSTOCK_KINDS = ("geometric", "weibull")
 _SATURATION_KINDS = ("hill", "logistic")
+_POOLING_KINDS = ("partial", "complete")
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,17 @@ class MMMConfig:
     saturation_kind: str = "hill"  # "hill" | "logistic"
     # Hyper-prior scale for the hierarchical L2 shrinkage on channel betas.
     coef_shrinkage: float = 1.0
+    # PLAN §8 (funnel mitigation):
+    #   pooling="partial"  -> per-region betas drawn from the channel pool
+    #                         (non-centered); rich but funnel-prone at scale.
+    #   pooling="complete" -> one beta per channel shared by all regions; drops
+    #                         the per-region z entirely, so no hierarchy funnel.
+    #                         The robust fallback when per-region data is weak.
+    pooling: str = "partial"  # "partial" | "complete"
+    # Hyper-prior scale on the per-channel beta_sigma (HalfNormal). Tightening it
+    # shrinks funnel depth; the default is deliberately tighter than the original
+    # 0.5 so the 47-region hierarchy is better conditioned.
+    beta_sigma_scale: float = 0.25
 
 
 @dataclass(frozen=True)
@@ -78,6 +90,10 @@ def _prepare_panels(df: pd.DataFrame, config: MMMConfig) -> _Panels:
         raise ValueError(f"adstock_kind must be one of {_ADSTOCK_KINDS}")
     if config.saturation_kind not in _SATURATION_KINDS:
         raise ValueError(f"saturation_kind must be one of {_SATURATION_KINDS}")
+    if config.pooling not in _POOLING_KINDS:
+        raise ValueError(f"pooling must be one of {_POOLING_KINDS}")
+    if config.beta_sigma_scale <= 0.0:
+        raise ValueError("beta_sigma_scale must be > 0")
 
     work = df.copy()
     work[config.date_col] = pd.to_datetime(work[config.date_col])
@@ -152,13 +168,19 @@ def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
         a_z = pm.Normal("intercept_z", 0.0, 1.0, dims="region")
         intercept = pm.Deterministic("intercept", a_mu + a_sigma * a_z, dims="region")
 
-        # --- hierarchical log-normal media coefficients (non-centered, positive) ---
+        # --- hierarchical log-normal media coefficients (positive) ---
+        # PLAN §8: "complete" pooling drops the per-region z (and its sigma),
+        # removing the multiplicative funnel; "partial" keeps the non-centered
+        # per-region hierarchy with a configurable (tighter) sigma scale.
         b_mu = pm.Normal("beta_mu", mu=0.0, sigma=config.coef_shrinkage, dims="channel")
-        b_sigma = pm.HalfNormal("beta_sigma", sigma=0.5, dims="channel")
-        b_z = pm.Normal("beta_z", 0.0, 1.0, dims=("region", "channel"))
-        beta = pm.Deterministic(
-            "beta", pt.exp(b_mu[None, :] + b_sigma[None, :] * b_z), dims=("region", "channel")
-        )
+        n_regions = len(p.regions)
+        if config.pooling == "complete":
+            beta_log = b_mu[None, :] + pt.zeros((n_regions, len(config.media)))
+        else:
+            b_sigma = pm.HalfNormal("beta_sigma", sigma=config.beta_sigma_scale, dims="channel")
+            b_z = pm.Normal("beta_z", 0.0, 1.0, dims=("region", "channel"))
+            beta_log = b_mu[None, :] + b_sigma[None, :] * b_z
+        beta = pm.Deterministic("beta", pt.exp(beta_log), dims=("region", "channel"))
 
         # --- adstock + saturation hyper-parameters (per channel) ---
         if config.adstock_kind == "geometric":

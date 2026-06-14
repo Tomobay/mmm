@@ -73,6 +73,58 @@ class TestBuildModel:
         assert {"adstock_lam", "adstock_k", "hill_slope", "hill_kappa"} <= names
 
 
+class TestFunnelMitigation:
+    """PLAN §8: reparameterizations that tame the beta_sigma hierarchy funnel."""
+
+    def test_beta_sigma_scale_is_configurable(self):
+        # Tightening the hyper-prior shrinks funnel depth; default is tighter
+        # than the original 0.5 so the 47-region hierarchy is better conditioned.
+        assert MMMConfig(outcome="y", media=["a"]).beta_sigma_scale == 0.25
+
+    def test_invalid_beta_sigma_scale_raises(self):
+        cfg = MMMConfig(outcome="sales", media=["tv", "search"], beta_sigma_scale=0.0)
+        with pytest.raises(ValueError, match="beta_sigma_scale"):
+            build_model(_toy_frame(), cfg)
+
+    def test_invalid_pooling_raises(self):
+        cfg = MMMConfig(outcome="sales", media=["tv", "search"], pooling="nonsense")
+        with pytest.raises(ValueError, match="pooling"):
+            build_model(_toy_frame(), cfg)
+
+    def test_complete_pooling_drops_region_level_betas(self):
+        # Complete pooling removes the per-region z (and its sigma), eliminating
+        # the funnel entirely — the robust fallback for weak per-region data.
+        cfg = MMMConfig(
+            outcome="sales", media=["tv", "search"], controls=["price"],
+            saturation_kind="logistic", pooling="complete",
+        )
+        model = build_model(_toy_frame(), cfg)
+        names = set(model.named_vars)
+        assert "beta_z" not in names
+        assert "beta_sigma" not in names
+        assert "beta" in names  # still exposed with (region, channel) dims
+        assert model.named_vars_to_dims["beta"] == ("region", "channel")
+
+    def test_partial_pooling_keeps_region_level_betas(self):
+        model = build_model(_toy_frame(), CONFIG)  # default pooling="partial"
+        names = set(model.named_vars)
+        assert {"beta_z", "beta_sigma"} <= names
+
+    def test_complete_pooling_beta_is_region_invariant(self):
+        cfg = MMMConfig(
+            outcome="sales", media=["tv", "search"], controls=["price"],
+            saturation_kind="logistic", pooling="complete",
+        )
+        idata = fit(
+            _toy_frame(), cfg,
+            draws=10, tune=10, chains=1, cores=1,
+            random_seed=0, progressbar=False, target_accept=0.9,
+        )
+        beta = idata.posterior["beta"].to_numpy()  # (chain, draw, region, channel)
+        # every region shares the same coefficient within each draw
+        assert np.allclose(beta[:, :, 0, :], beta[:, :, 1, :])
+
+
 class TestFit:
     def test_sampling_completes_and_returns_inferencedata(self):
         import arviz as az
