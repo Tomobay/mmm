@@ -66,6 +66,7 @@ class MMM(BaseEstimator, RegressorMixin):
         coef_shrinkage: float = 1.0,
         pooling: str = "partial",
         beta_sigma_scale: float = 0.25,
+        media_contribution_prior: dict[str, float] | None = None,
     ) -> None:
         # sklearn convention: no logic in __init__, just store each argument as an
         # attribute of the same name (validation happens when the config is built).
@@ -80,6 +81,7 @@ class MMM(BaseEstimator, RegressorMixin):
         self.coef_shrinkage = coef_shrinkage
         self.pooling = pooling
         self.beta_sigma_scale = beta_sigma_scale
+        self.media_contribution_prior = media_contribution_prior
         self.idata_: az.InferenceData | None = None
         self._train_frame: pd.DataFrame | None = None
 
@@ -104,6 +106,7 @@ class MMM(BaseEstimator, RegressorMixin):
             coef_shrinkage=self.coef_shrinkage,
             pooling=self.pooling,
             beta_sigma_scale=self.beta_sigma_scale,
+            media_contribution_prior=self.media_contribution_prior,
         )
 
     @property
@@ -127,6 +130,20 @@ class MMM(BaseEstimator, RegressorMixin):
             "saturation_kind": self.config.saturation_kind,
             "pooling": self.config.pooling,
         }
+
+    def contribution_prior(self, frame: pd.DataFrame | None = None) -> dict[str, float]:
+        """The informative ``beta_mu`` locations implied by ``media_contribution_prior``.
+
+        Returns ``{channel: beta_mu_location}`` (0.0 for channels without a stated
+        share). PyMC-free — use it to audit what a set of expected contribution
+        shares implies before fitting. ``frame`` defaults to the training frame.
+        """
+        from . import model as _model
+
+        target = frame if frame is not None else self._train_frame
+        if target is None:
+            raise ValueError("provide a frame to inspect (or fit first)")
+        return _model.contribution_prior_beta_mu(target, self.config)
 
     # -- fitting -----------------------------------------------------------
 

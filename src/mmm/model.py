@@ -23,6 +23,12 @@ from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
+
+# Pure-numpy transform layer (no PyMC); used to translate a target contribution
+# share into an informative beta_mu location at reference hyper-parameters.
+from .adstock import geometric_adstock, weibull_adstock
+from .saturation import hill_saturation, logistic_saturation
 
 if TYPE_CHECKING:  # avoid importing the heavy stack at module load
     import arviz as az
@@ -35,11 +41,27 @@ __all__ = [
     "loo_compare",
     "prior_predictive_check",
     "posterior_predictive_check",
+    "contribution_prior_beta_mu",
 ]
 
 _ADSTOCK_KINDS = ("geometric", "weibull")
 _SATURATION_KINDS = ("hill", "logistic")
 _POOLING_KINDS = ("partial", "complete")
+
+# E[HalfNormal(sigma)] = sigma * sqrt(2/pi). Reference (prior-mean) transform
+# hyper-parameters used to translate a target sales-contribution share into a
+# beta_mu location; they mirror the model's own priors:
+#   geometric alpha ~ Beta(2, 2)        -> mean 0.5
+#   logistic sat_lam ~ HalfNormal(2)    -> mean 2*sqrt(2/pi)
+#   hill slope ~ HalfNormal(2), kappa ~ HalfNormal(1)
+#   weibull lam, k ~ HalfNormal(2)      (approximate; weibull is the non-default path)
+_HALFNORMAL_MEAN = float(np.sqrt(2.0 / np.pi))
+_REF_GEO_ALPHA = 0.5
+_REF_SAT_LAM = 2.0 * _HALFNORMAL_MEAN
+_REF_HILL_SLOPE = 2.0 * _HALFNORMAL_MEAN
+_REF_HILL_KAPPA = 1.0 * _HALFNORMAL_MEAN
+_REF_WEIBULL_LAM = 2.0 * _HALFNORMAL_MEAN
+_REF_WEIBULL_K = 2.0 * _HALFNORMAL_MEAN
 
 
 @dataclass(frozen=True)
@@ -70,6 +92,16 @@ class MMMConfig:
     # shrinks funnel depth; the default is deliberately tighter than the original
     # 0.5 so the 47-region hierarchy is better conditioned.
     beta_sigma_scale: float = 0.25
+    # Optional informative prior on each channel's *sales-contribution share*:
+    # maps channel name -> expected fraction of the outcome contributed by that
+    # channel (each in (0, 1); the specified shares must sum to < 1, since the
+    # intercept and controls explain the remainder). It is translated into the
+    # location of the log-normal ``beta_mu`` hyper-prior so the channel's prior
+    # *median* contribution matches the stated belief; ``coef_shrinkage`` controls
+    # how tightly the posterior is held to it (smaller = stronger). Channels left
+    # unspecified keep the non-informative ``beta_mu`` mean of 0. Inspect the
+    # implied locations with :func:`contribution_prior_beta_mu`.
+    media_contribution_prior: dict[str, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -149,6 +181,102 @@ def _prepare_panels(df: pd.DataFrame, config: MMMConfig) -> _Panels:
     )
 
 
+def _reference_response_means(p: _Panels, config: MMMConfig) -> NDArray[np.float64]:
+    """Mean saturated response per channel at the *reference* (prior-mean) transform.
+
+    The media panel is already max-scaled to [0, 1]. Each region's series is
+    pushed through adstock then saturation using the reference hyper-parameters
+    (the prior means of the model's transform priors), and the result is averaged
+    over all (week, region) cells. This deterministic, PyMC-free quantity is the
+    bridge from a target contribution share to a ``beta`` magnitude.
+    """
+    n_weeks, n_regions, n_channels = p.media.shape
+    l_max = config.adstock_max_lag
+    means = np.empty(n_channels, dtype=np.float64)
+    for c in range(n_channels):
+        responses = []
+        for r in range(n_regions):
+            x = p.media[:, r, c]
+            if config.adstock_kind == "geometric":
+                carry = geometric_adstock(x, alpha=_REF_GEO_ALPHA, l_max=l_max, normalize=True)
+            else:
+                carry = weibull_adstock(
+                    x, shape=_REF_WEIBULL_K, scale=_REF_WEIBULL_LAM, l_max=l_max, normalize=True
+                )
+            if config.saturation_kind == "logistic":
+                responses.append(logistic_saturation(carry, lam=_REF_SAT_LAM))
+            else:
+                responses.append(
+                    hill_saturation(carry, half_saturation=_REF_HILL_KAPPA, slope=_REF_HILL_SLOPE)
+                )
+        means[c] = float(np.mean(responses))
+    return means
+
+
+def _validate_contribution_prior(prior: dict[str, float], media: list[str]) -> None:
+    """Fail fast on a malformed contribution-share prior (boundary validation)."""
+    unknown = [ch for ch in prior if ch not in media]
+    if unknown:
+        raise ValueError(
+            f"media_contribution_prior has unknown channel(s) {unknown}; "
+            f"keys must be a subset of media {media}"
+        )
+    for ch, share in prior.items():
+        if not 0.0 < float(share) < 1.0:
+            raise ValueError(
+                f"media_contribution_prior[{ch!r}] must be in (0, 1), got {share}"
+            )
+    total = float(sum(prior.values()))
+    if total >= 1.0:
+        raise ValueError(
+            f"media_contribution_prior shares must sum to < 1 (intercept + controls "
+            f"explain the remainder), got {total}"
+        )
+
+
+def _beta_mu_locations(p: _Panels, config: MMMConfig) -> NDArray[np.float64]:
+    """Per-channel ``beta_mu`` prior location implied by the contribution prior.
+
+    Returns an all-zero vector (the non-informative default) when no contribution
+    prior is configured. For each specified channel the location is
+    ``log(share * mean(y) / reference_response)`` so the log-normal ``beta``'s
+    prior *median* reproduces the target contribution at the reference transform.
+    """
+    media = list(config.media)
+    loc = np.zeros(len(media), dtype=np.float64)
+    prior = config.media_contribution_prior
+    if not prior:
+        return loc
+
+    _validate_contribution_prior(prior, media)
+    resp_means = _reference_response_means(p, config)
+    y_mean = float(p.y.mean())
+    for ch, share in prior.items():
+        c = media.index(ch)
+        resp = resp_means[c]
+        if resp <= 0.0:
+            raise ValueError(
+                f"cannot calibrate a contribution prior for channel {ch!r}: it has no "
+                f"spend variation (reference response is 0)"
+            )
+        loc[c] = float(np.log(float(share) * y_mean / resp))
+    return loc
+
+
+def contribution_prior_beta_mu(df: pd.DataFrame, config: MMMConfig) -> dict[str, float]:
+    """Inspect the informative ``beta_mu`` locations implied by the contribution prior.
+
+    A PyMC-free helper: given the model frame and a config carrying
+    :attr:`MMMConfig.media_contribution_prior`, return ``{channel: beta_mu_location}``.
+    Channels without a specified share map to ``0.0`` (the non-informative mean).
+    Useful for auditing what a stated set of contribution shares implies before
+    committing to a fit.
+    """
+    p = _prepare_panels(df, config)
+    loc = _beta_mu_locations(p, config)
+    return {ch: float(loc[i]) for i, ch in enumerate(config.media)}
+
+
 def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
     """Construct (but do not sample) the PyMC model.
 
@@ -167,6 +295,9 @@ def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
     )
 
     p = _prepare_panels(df, config)
+    # Translate any informative contribution-share prior into per-channel beta_mu
+    # locations (all-zero when none is configured; validates the prior on the way).
+    beta_mu_loc = _beta_mu_locations(p, config)
     l_max = config.adstock_max_lag
     coords = {
         "region": p.regions,
@@ -195,7 +326,7 @@ def build_model(df: pd.DataFrame, config: MMMConfig) -> pm.Model:
         # PLAN §8: "complete" pooling drops the per-region z (and its sigma),
         # removing the multiplicative funnel; "partial" keeps the non-centered
         # per-region hierarchy with a configurable (tighter) sigma scale.
-        b_mu = pm.Normal("beta_mu", mu=0.0, sigma=config.coef_shrinkage, dims="channel")
+        b_mu = pm.Normal("beta_mu", mu=beta_mu_loc, sigma=config.coef_shrinkage, dims="channel")
         n_regions = len(p.regions)
         if config.pooling == "complete":
             beta_log = b_mu[None, :] + pt.zeros((n_regions, len(config.media)))

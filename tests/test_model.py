@@ -145,6 +145,26 @@ class TestFunnelMitigation:
         assert np.allclose(beta[:, :, 0, :], beta[:, :, 1, :])
 
 
+class TestContributionPrior:
+    """An informative per-channel contribution share shifts the beta_mu prior."""
+
+    def test_build_with_contribution_prior_succeeds(self):
+        cfg = MMMConfig(
+            outcome="sales", media=["tv", "search"], controls=["price"],
+            saturation_kind="logistic", media_contribution_prior={"tv": 0.3, "search": 0.1},
+        )
+        model = build_model(_toy_frame(), cfg)
+        assert "beta_mu" in set(model.named_vars)
+
+    def test_invalid_contribution_prior_raises_on_build(self):
+        cfg = MMMConfig(
+            outcome="sales", media=["tv", "search"],
+            media_contribution_prior={"radio": 0.2},  # unknown channel
+        )
+        with pytest.raises(ValueError, match="unknown channel"):
+            build_model(_toy_frame(), cfg)
+
+
 class TestPriorPredictiveCheck:
     """PLAN §8/§9: confirm the priors cover the observed data before fitting."""
 
